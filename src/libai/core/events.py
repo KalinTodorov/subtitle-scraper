@@ -29,6 +29,8 @@ class Stage(StrEnum):
 
 
 class SkipReason(StrEnum):
+    """Why a Record needed no chunking or embedding this run."""
+
     FINGERPRINT = "fingerprint"  # same Fingerprint: not even loaded
     SAME_CONTENT = "same_content"  # loaded, but the Content Hash matched
 
@@ -43,6 +45,8 @@ class _Event(Frozen):
 
 
 class RunStarted(_Event):
+    """The first event of every run: its `run_id` names the run from here on."""
+
     type: Literal["run_started"] = "run_started"
 
 

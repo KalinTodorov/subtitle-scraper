@@ -77,21 +77,25 @@ the run's id and when it happened:
 printing of its own. `RunReport` (`report.py`) is an observer that sums the events up, and
 `run()` returns it. The CLI's progress display is another one. Before any observer hears an
 event, the StateStore keeps it (`add_event`). So `Pipeline.runs()` can rebuild a `RunReport`
-for every past run from its stored events (`RunReport.from_events`). `libai runs` lists them.
+for every past run from its stored events (`RunReport.from_events`), and `Pipeline.events(run_id)`
+lists one run's events (ADR 0007). `libai runs` lists the runs, and `libai runs RUN_ID` lists one
+run's events.
 
 Whatever a component raises is wrapped in the typed error for its stage, with the original as
 `__cause__`: `ConnectorError`, `ExtractionError`, `ChunkingError`, `EmbeddingError` or
 `SinkError`, all `StageError`s (`core/errors.py`). When one Record fails, it becomes a Failed
 Record and the run goes on with the next. The Record is retried on the next run with no
 extra bookkeeping. A new Record has no state. A changed Record still has its old Fingerprint
-stored. A Record a Sink failed on stays `pending`. `run(fail_fast=True)` (`libai ingest
+stored. A Record a Sink failed on stays `pending`. Until a run succeeds with it, a Record that was
+ingested before keeps its old Chunks. `run(fail_fast=True)` (`libai ingest
 --fail-fast`) instead stops at the first Failed Record and raises its StageError. Two things
 always stop a run, because they are not about one Record:
 
 - A fetch that fails raises `ConnectorError`, and that Source's Records are not removed.
 - A StateStore that fails raises its own error.
 
-Either way, the run still emits `RunFinished` with `aborted` set. `libai ingest` exits with
+So does an observer that raises. Either way, the run still sends `RunFinished` with `aborted` set,
+to each recipient that will take it, and then raises the original error. `libai ingest` exits with
 code 1 when any Record failed.
 
 ## Packages and the dependency rule
@@ -101,7 +105,7 @@ libai/
   core/         models + Protocols + optional BaseComponent      ← depends on nothing in libai
   connectors/   extractors/   chunkers/   embedders/   sinks/   state/
                 concrete components                              ← depend on core only
-  pipeline.py   orchestration                                    ← depends on core (and report)
+  pipeline.py   orchestration                                    ← depends on core, and report for the RunReport it returns
   report.py     RunReport: an observer summing up a run          ← depends on core only
   config.py     composition root: YAML → wired Pipeline          ← the only module naming concrete classes
   cli.py        `libai ingest` / `runs` / `search`               ← uses the public API

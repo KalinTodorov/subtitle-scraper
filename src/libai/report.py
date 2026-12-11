@@ -23,7 +23,11 @@ from libai.core import (
 
 
 class RunReport:
-    """What one Ingestion Run did, kept up to date as its events arrive."""
+    """What one Ingestion Run did, kept up to date as its events arrive.
+
+    Unlike the frozen core models it changes as the run goes, because it is an
+    observer: it is complete once `finished` is True.
+    """
 
     def __init__(self) -> None:
         self.run_id: str | None = None
@@ -39,6 +43,7 @@ class RunReport:
 
     @classmethod
     def from_events(cls, events: Iterable[PipelineEvent]) -> RunReport:
+        """Rebuild the report of a past run from the events the StateStore kept."""
         report = cls()
         for event in events:
             report.apply(event)

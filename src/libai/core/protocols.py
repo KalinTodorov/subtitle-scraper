@@ -121,4 +121,6 @@ class Observer(Protocol):
     that can fail (one writing to a network, say) should catch its own errors.
     """
 
-    async def notify(self, event: PipelineEvent) -> None: ...
+    async def notify(self, event: PipelineEvent) -> None:
+        """Hear one event; the run waits for this to return before it goes on."""
+        ...

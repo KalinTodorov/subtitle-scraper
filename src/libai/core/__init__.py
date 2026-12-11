@@ -2,7 +2,6 @@
 
 from libai.core.base import BaseComponent, ComponentConfig
 from libai.core.errors import (
-    STAGE_ERRORS,
     ChunkingError,
     ConnectorError,
     EmbeddingError,
@@ -49,7 +48,6 @@ from libai.core.protocols import (
 
 __all__ = [
     "EVENT_ADAPTER",
-    "STAGE_ERRORS",
     "BaseComponent",
     "Chunk",
     "Chunker",

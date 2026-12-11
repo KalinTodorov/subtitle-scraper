@@ -92,3 +92,44 @@ async def test_runs_and_their_failed_records_are_kept_in_the_state_store(
         ("corrupt.txt", Stage.EXTRACTION)
     ]
     assert (kept_second.records, kept_second.skipped, kept_second.failed) == (2, 2, [])
+
+
+class BrokenObserver:
+    """An observer that fails on the first Record indexed, and on every event after it."""
+
+    def __init__(self) -> None:
+        self.broken = False
+
+    async def notify(self, event: PipelineEvent) -> None:
+        if self.broken or isinstance(event, ChunksIndexed):
+            self.broken = True
+            raise RuntimeError("display went away")
+
+
+async def test_an_observer_that_fails_stops_the_run_but_the_run_is_still_finished(
+    tmp_path: Path,
+) -> None:
+    folder, state = folder_with_two_files(tmp_path), tmp_path / "state.db"
+    recorder = Recorder()
+
+    with pytest.raises(RuntimeError, match="display went away"):
+        await Run(files(folder), state).pipeline.run(observers=[BrokenObserver(), recorder])
+
+    finished = recorder.events[-1]
+    assert isinstance(finished, RunFinished) and finished.aborted is not None
+    [kept] = await Run(files(folder), state).pipeline.runs()
+    assert kept.finished and kept.aborted == "RuntimeError: display went away"
+
+
+async def test_the_events_of_a_kept_run_can_be_listed(tmp_path: Path) -> None:
+    folder, state, recorder = (
+        folder_with_a_corrupt_file(tmp_path),
+        tmp_path / "state.db",
+        Recorder(),
+    )
+    report = await Run(files(folder), state).pipeline.run(observers=[recorder])
+    assert report.run_id is not None
+
+    events = await Run(files(folder), state).pipeline.events(report.run_id)
+
+    assert list(events) == recorder.events

@@ -2,6 +2,8 @@
 
 The Pipeline knows only the Protocols in `libai.core`. It never names a
 concrete component; the factory in `libai.config` decides which ones it gets.
+The one other module it uses is `libai.report`, for the RunReport it returns:
+an observer like any other, built from core events only.
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ from contextlib import (
     AsyncExitStack,
     aclosing,
     asynccontextmanager,
+    suppress,
 )
 from dataclasses import dataclass
 from types import TracebackType
@@ -20,7 +23,6 @@ from typing import Self
 from uuid import uuid4
 
 from libai.core import (
-    STAGE_ERRORS,
     Chunker,
     ChunksIndexed,
     Connector,
@@ -48,6 +50,7 @@ from libai.core import (
     StageError,
     StateStore,
 )
+from libai.core.errors import STAGE_ERRORS
 from libai.report import RunReport
 
 
@@ -147,14 +150,18 @@ class Pipeline:
         the run goes on, unless `fail_fast` is set: then the run stops and
         raises the StageError. A fetch that fails stops the run too, with a
         ConnectorError, because the Source's Records are unknown.
+
+        However the run stops (an error, an observer or the StateStore failing,
+        cancellation), it still sends `RunFinished` with `aborted` set, to every
+        recipient that will take it, and then raises the original error.
         """
         report = RunReport()
         # The StateStore keeps each event before any observer hears of it.
-        recipients: tuple[Observer, ...] = (_KeepEvents(self.state), report, *observers)
+        recipients: tuple[Observer, ...] = (_EventLog(self.state), report, *observers)
         run = _Run(run_id=uuid4().hex, observers=recipients, fail_fast=fail_fast)
         async with self._opened():
-            await run.emit(RunStarted(run_id=run.run_id))
             try:
+                await run.emit(RunStarted(run_id=run.run_id))
                 for connector in self.connectors:
                     seen: set[RecordKey] = set()
                     async with aclosing(_fetch(connector)) as records:
@@ -169,8 +176,8 @@ class Pipeline:
                             except StageError as error:
                                 await run.fail(record.key, error)
                     await self._remove_vanished(connector.source, seen, run)
-            except Exception as exc:
-                await run.emit(RunFinished(run_id=run.run_id, aborted=_describe(exc)))
+            except BaseException as exc:
+                await run.abort(_describe(exc))
                 raise
             await run.emit(RunFinished(run_id=run.run_id))
         return report
@@ -274,6 +281,11 @@ class Pipeline:
 
     # -- retrieval ---------------------------------------------------------
 
+    async def events(self, run_id: str) -> Sequence[PipelineEvent]:
+        """Every event the StateStore kept for one Ingestion Run, in order."""
+        async with self._opened():
+            return await self.state.events(run_id)
+
     async def search(self, query: str, k: int = 5) -> Sequence[SearchHit]:
         """Return the `k` Chunks closest to `query`, best first."""
         index = self._search_index()
@@ -297,6 +309,10 @@ class Pipeline:
         """`runs()` for callers without an event loop."""
         return asyncio.run(self.runs())
 
+    def events_sync(self, run_id: str) -> Sequence[PipelineEvent]:
+        """`events()` for callers without an event loop."""
+        return asyncio.run(self.events(run_id))
+
     def search_sync(self, query: str, k: int = 5) -> Sequence[SearchHit]:
         """`search()` for callers without an event loop."""
         return asyncio.run(self.search(query, k))
@@ -317,6 +333,18 @@ class _Run:
         for observer in self.observers:
             await observer.notify(event)
 
+    async def abort(self, reason: str) -> None:
+        """Send `RunFinished` to each recipient on its own, ignoring any that fail.
+
+        The run is already stopping because of an error; one more from a
+        broken observer or StateStore must neither hide it nor keep the
+        others from hearing that the run ended.
+        """
+        event = RunFinished(run_id=self.run_id, aborted=reason)
+        for observer in self.observers:
+            with suppress(Exception):
+                await observer.notify(event)
+
     async def fail(self, key: RecordKey, error: StageError, *, removing: bool = False) -> None:
         """Report a Failed Record; with `fail_fast`, stop the run by raising `error` again."""
         await self.emit(
@@ -333,8 +361,8 @@ class _Run:
 
 
 @dataclass(frozen=True)
-class _KeepEvents:
-    """The observer that hands every event to the StateStore."""
+class _EventLog:
+    """The observer that keeps every event in the StateStore."""
 
     state: StateStore
 

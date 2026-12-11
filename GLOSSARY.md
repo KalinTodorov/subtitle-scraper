@@ -18,7 +18,7 @@ _Avoid_: using "document" for any Record that is not a catalog entry
 
 **Report**:
 A publication that may be split across several **Documents**, one per volume and per translation, which all share a report number.
-_Avoid_: publication, document (when the whole multi-volume work is meant)
+_Avoid_: publication, document (when the whole multi-volume work is meant), report (for a Run Report)
 
 ## Retrieval units
 
@@ -55,3 +55,7 @@ _Avoid_: job, sync, import
 **Failed Record**:
 A **Record** that an **Ingestion Run** could not process. It is kept with the stage that failed and the reason, and does not stop the run.
 _Avoid_: dead letter (fine for the storage mechanism, not the concept), error
+
+**Run Report**:
+What one **Ingestion Run** did: how many **Records** it skipped, ingested and removed, and its **Failed Records**. It is built from the run's events, so a past run's Run Report can be rebuilt later. It is not a **Report**.
+_Avoid_: summary, log

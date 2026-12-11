@@ -33,21 +33,27 @@ class ProgressDisplay:
         self.stream = stream
 
     async def notify(self, event: PipelineEvent) -> None:
+        line = self.describe(event)
+        if line is not None:
+            print(f"  {line}", file=self.stream, flush=True)
+
+    @staticmethod
+    def describe(event: PipelineEvent) -> str | None:
+        """One line for an event about a Record; None for the rest."""
         match event:
             case RecordSkipped(reason=SkipReason.FINGERPRINT):
-                line = f"skipped  {event.key} (unchanged)"
+                return f"skipped  {event.key} (unchanged)"
             case RecordSkipped(reason=SkipReason.SAME_CONTENT):
-                line = f"skipped  {event.key} (same content)"
+                return f"skipped  {event.key} (same content)"
             case ChunksIndexed():
-                line = f"indexed  {event.key} ({event.chunks} chunks)"
+                return f"indexed  {event.key} ({event.chunks} chunks)"
             case RecordRemoved():
-                line = f"removed  {event.key} (gone from its Source)"
+                return f"removed  {event.key} (gone from its Source)"
             case RecordFailed():
                 doing = " while removing it" if event.removing else ""
-                line = f"FAILED   {event.key} at {event.stage}{doing}: {event.reason}"
+                return f"FAILED   {event.key} at {event.stage}{doing}: {event.reason}"
             case _:
-                return
-        print(f"  {line}", file=self.stream, flush=True)
+                return None
 
 
 def _counts(report: RunReport) -> str:
@@ -78,7 +84,8 @@ def _parser() -> argparse.ArgumentParser:
 
     ingest = add("ingest", "Run an Ingestion Run over every configured Source")
     ingest.add_argument("--fail-fast", action="store_true", help="stop at the first Failed Record")
-    add("runs", "List the Ingestion Runs the StateStore kept, oldest first")
+    runs = add("runs", "List the Ingestion Runs the StateStore kept, oldest first")
+    runs.add_argument("run_id", nargs="?", help="list this run's events instead")
     search = add("search", "Find the Chunks closest to a query")
     search.add_argument("query")
     search.add_argument("-k", type=int, default=5, help="number of results (default 5)")
@@ -103,6 +110,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         print(_counts(report))
         return 1 if report.failed else 0
+
+    if args.command == "runs" and args.run_id:
+        events = pipeline.events_sync(args.run_id)
+        if not events:
+            print(f"libai: no run {args.run_id!r}", file=sys.stderr)
+            return 1
+        for event in events:
+            line = ProgressDisplay.describe(event)
+            if line is not None:
+                print(f"  {line}")
+        print(_outcome(RunReport.from_events(events)))
+        return 0
 
     if args.command == "runs":
         reports = pipeline.runs_sync()

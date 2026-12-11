@@ -130,3 +130,18 @@ def test_runs_lists_every_ingestion_run_oldest_first(
     first, second = capsys.readouterr().out.splitlines()
     assert "finished" in first and "3 records" in first and "1 failed" in first
     assert "stopped" in second and "extraction" in second
+
+
+def test_runs_with_a_run_id_lists_that_run_s_events(
+    corrupt_config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    main(["ingest", "--config", str(corrupt_config)])
+    capsys.readouterr()
+    main(["runs", "--config", str(corrupt_config)])
+    run_id = capsys.readouterr().out.split()[0]
+
+    assert main(["runs", "--config", str(corrupt_config), run_id]) == 0
+
+    out = capsys.readouterr().out
+    assert "indexed  local:rice.txt" in out
+    assert "FAILED   local:corrupt.txt at extraction" in out
