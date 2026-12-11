@@ -1,0 +1,57 @@
+# LibAI Ingestion
+
+A reusable library that turns development-data sources (World Bank reports, indicators, microdata catalogs, databases, files) into traceable, retrievable units for RAG.
+
+## Sources and records
+
+**Source**:
+A place information is fetched from, such as the Documents & Reports API, the WDI API, a database or a folder of files.
+_Avoid_: Connector (that's the code that reads a Source), datasource, provider
+
+**Record**:
+One item fetched from a **Source**. It is identified by that Source's own identifier and keeps the Source's original metadata.
+_Avoid_: Document (reserved, see below), item, entry
+
+**Document**:
+One entry in the World Bank Documents & Reports catalog: a single file covering one volume in one language. It is one kind of **Record**.
+_Avoid_: using "document" for any Record that is not a catalog entry
+
+**Report**:
+A publication that may be split across several **Documents**, one per volume and per translation, which all share a report number.
+_Avoid_: publication, document (when the whole multi-volume work is meant)
+
+## Retrieval units
+
+**Chunk**:
+A piece of a **Record**'s content, sized for retrieval. It always traces back to its Record and to its **Position** inside that Record.
+_Avoid_: passage, segment, split
+
+**Position**:
+Where a **Chunk** sits inside its **Record**: the page for a Document, the row for a table, the character offsets for text.
+_Avoid_: location, offset (too narrow)
+
+**Content**:
+The readable form of a **Record**: an ordered set of sections, each with its **Position**. It is produced by extraction and is what **Chunks** are cut from.
+_Avoid_: text, body, parsed document
+
+## Operations
+
+**Fingerprint**:
+A cheap marker of a **Record**'s version, supplied by its **Source** (for example a last-modified date). If it hasn't changed, the Record is skipped before anything is downloaded.
+_Avoid_: version, etag (specific mechanisms of a Fingerprint)
+
+**Content Hash**:
+A hash of a **Record**'s **Content**. If it hasn't changed, chunking and embedding are skipped even when the **Fingerprint** has changed.
+_Avoid_: checksum
+
+**Sink**:
+A destination that holds indexed **Chunks** or the relationships between Records, such as a vector index or a knowledge graph. A Record is done only when every Sink holds it.
+_Avoid_: index (one kind of Sink), store, target
+
+**Ingestion Run**:
+One execution that reads **Records** from one or more **Sources** and brings the indexes in line with them. Unchanged Records are skipped, and changed Records are replaced whole.
+_Avoid_: job, sync, import
+
+**Failed Record**:
+A **Record** that an **Ingestion Run** could not process. It is kept with the stage that failed and the reason, and does not stop the run.
+_Avoid_: dead letter (fine for the storage mechanism, not the concept), error

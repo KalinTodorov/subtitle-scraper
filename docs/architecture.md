@@ -1,0 +1,133 @@
+# Architecture
+
+Terms in **bold** are defined in [GLOSSARY.md](../GLOSSARY.md). Decisions are recorded in [adr/](adr/).
+
+## The pipeline
+
+```
+            ┌───────────┐  Record (no payload yet)
+ Source ───▶│ Connector │──────────────┐
+            └───────────┘              │ connector.load(record) → bytes   (lazy payload)
+                                       ▼
+                                ┌───────────┐  Content: sections with Positions
+                                │ Extractor │──────────────┐
+                                └───────────┘              ▼
+                                                    ┌─────────┐  Chunks: text + Position + RecordKey
+                                                    │ Chunker │──────────────┐
+                                                    └─────────┘              ▼
+                                                                      ┌──────────┐  vectors
+                                                                      │ Embedder │─────┐
+                                                                      └──────────┘     ▼
+                                                     every Sink: replace(record, chunks)
+                                                     ┌──────┐ ┌──────┐
+                                                     │ Sink │ │ Sink │ …
+                                                     └──────┘ └──────┘
+                                                                │ only after all Sinks accepted
+                                                                ▼
+                                                         ┌────────────┐
+                                                         │ StateStore │  RecordState: done
+                                                         └────────────┘
+
+ search(query) ─▶ Embedder.embed_query ─▶ first Sink that is Searchable ─▶ ranked SearchHits
+```
+
+An **Ingestion Run** (`Pipeline.run()`) takes every **Record** of every **Source** through
+these stages one at a time. `Pipeline.search()` embeds a query and asks the first
+`Searchable` **Sink** for the nearest **Chunks**.
+
+## Packages and the dependency rule
+
+```
+libai/
+  core/         models + Protocols + optional BaseComponent      ← depends on nothing in libai
+  connectors/   extractors/   chunkers/   embedders/   sinks/   state/
+                concrete components                              ← depend on core only
+  pipeline.py   orchestration                                    ← depends on core only
+  config.py     composition root: YAML → wired Pipeline          ← the only module naming concrete classes
+  cli.py        `libai ingest` / `libai search`                  ← uses the public API
+```
+
+**The dependency rule:** dependencies point inward, towards `core`. `core` imports nothing
+else from `libai`. An import-linter contract in `pyproject.toml` enforces this
+(`uv run lint-imports`), so the rule fails the build instead of relying on review.
+
+Why it matters: `core` is the vocabulary every component shares. If it imported a concrete
+component, every component would transitively depend on every other one, and swapping an
+implementation would mean editing the core.
+
+## How the pieces fit
+
+### Models (`core/models.py`)
+
+Frozen Pydantic models. A stage receives values and returns new ones; it cannot mutate what
+an earlier stage produced.
+
+| Model | Role |
+|---|---|
+| `RecordKey` | `source` + `source_id`: identifies a Record across runs. |
+| `Record` | One item from a Source: key, `content_ref`, MIME type, optional **Fingerprint**, the Source's own metadata, provenance. Its payload is **lazy**: the Record only points at it, and `Connector.load()` fetches the bytes when the Pipeline needs them. This lets a later ticket skip an unchanged Record before downloading anything. |
+| `Content` / `Section` / `Position` | Extraction output: ordered sections, each with a **Position** (character offsets, page or row). `Content.content_hash()` gives the **Content Hash**. |
+| `Chunk` | A retrieval-sized piece of text, with its `RecordKey`, ordinal and Position, so every search hit traces back to where it came from. |
+| `EmbeddedChunk`, `SearchHit`, `EmbedderIdentity`, `RecordState` | Vectors on their way to Sinks, search results, what produced a vector (ADR 0003), and what the StateStore remembers (ADR 0004). |
+
+### Protocols (`core/protocols.py`)
+
+One `typing.Protocol` per stage. They are structural: any class with the right async methods
+qualifies, without inheriting from anything. Every method is `async` (ADR 0001); the
+Pipeline offers `run_sync()` and `search_sync()` for callers without an event loop.
+
+| Protocol | Role | Skeleton implementation |
+|---|---|---|
+| `Connector` | `fetch()` yields Records from a Source; `load(record)` returns its payload bytes. | `FileConnector`: one Record per file, source id = relative path |
+| `Extractor` | `extract(record, payload)` → Content. | `TextExtractor`: one section spanning the decoded text |
+| `Chunker` | `chunk(record, content)` → Chunks. | `FixedSizeChunker`: character windows with overlap |
+| `Embedder` | `identity`, `embed_documents(texts)`, `embed_query(text)`. | `FakeEmbedder`: hashed bag-of-words, deterministic |
+| `Sink` | `replace(key, chunks)`: idempotent "replace everything for this Record". | `MemorySink` |
+| `Searchable` | `search(vector, k)`: a Sink that can answer vector queries. | `MemorySink` |
+| `StateStore` | `get(key)` / `put(state)`. | `MemoryStateStore` |
+
+### BaseComponent (`core/base.py`)
+
+Optional. It stores a typed config (`self.config`), declares which config model the factory
+should validate against (`config_model`), and turns `open()` / `close()` hooks into an async
+context manager.
+
+### Resource lifecycle
+
+Components that hold resources (files, connections, clients) are async context managers.
+`Pipeline.__aenter__` enters every component that is one, using an `AsyncExitStack`, and
+`__aexit__` closes them in reverse order, even if the run failed. `run()` and `search()` open
+the Pipeline themselves when the caller has not. `MemorySink` uses this to load its JSON
+snapshot on open and write it on close.
+
+### Configuration: the composition root (`config.py`)
+
+A YAML file has one section per stage, and each section's `type:` names a registered
+component:
+
+```yaml
+sources: [{type: files, name: local-docs, path: ./docs}]
+extractor: {type: text}
+chunker: {type: fixed, size: 500, overlap: 50}
+embedder: {type: fake}
+sinks: [{type: memory, path: .libai/index.json}]
+state: {type: memory}
+```
+
+`build_pipeline()` looks up each `type` in that stage's `Registry`, validates the rest of the
+section against the component's typed config model (unknown keys are errors), and passes the
+config object to the component's constructor. This is the only place that names concrete
+classes, so adding a component means writing the class and registering it here once.
+
+**Secrets** are never written in YAML. A value such as `${API_KEY}` is replaced from the
+environment, or else from `.env` (read with pydantic-settings). A missing variable is a
+`ConfigError` that names it.
+
+## Adding a component
+
+1. Write a class with the methods of the stage's Protocol. Optionally inherit
+   `BaseComponent[YourConfig]` and set `config_model = YourConfig`.
+2. Register it in `config.py`, for example `SINKS.register("pgvector", PgVectorConfig, PgVectorSink)`.
+3. Use it in YAML by its `type:` name.
+
+Ticket 02 adds a contract test suite per Protocol that every implementation must pass.

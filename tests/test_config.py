@@ -1,0 +1,84 @@
+"""The YAML factory: config in, wired Pipeline out, with secrets from env/.env."""
+
+from pathlib import Path
+
+import pytest
+
+from libai.config import ConfigError, build_pipeline, load_config
+from libai.connectors.files import FileConnector
+
+YAML = """
+sources:
+  - type: files
+    name: ${SOURCE_NAME}
+    path: ${DOCS_DIR}/reports
+extractor: {type: text}
+chunker: {type: fixed, size: 200}
+embedder: {type: fake}
+sinks: [{type: memory}]
+"""
+
+
+def write_config(tmp_path: Path, text: str = YAML) -> Path:
+    path = tmp_path / "libai.yaml"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def only_connector(config_path: Path, env_file: Path | None = None) -> FileConnector:
+    pipeline = build_pipeline(load_config(config_path, env_file=env_file))
+    (connector,) = pipeline.connectors
+    assert isinstance(connector, FileConnector)
+    return connector
+
+
+def test_variables_are_read_from_the_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SOURCE_NAME", "wb-reports")
+    monkeypatch.setenv("DOCS_DIR", "/data")
+
+    connector = only_connector(write_config(tmp_path))
+
+    assert connector.config.name == "wb-reports"
+    assert connector.config.path == Path("/data/reports")
+
+
+def test_variables_fall_back_to_the_dotenv_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DOCS_DIR", "/from-env")
+    monkeypatch.delenv("SOURCE_NAME", raising=False)
+    env_file = tmp_path / ".env"
+    env_file.write_text("SOURCE_NAME=from-dotenv\nDOCS_DIR=/ignored\n", encoding="utf-8")
+
+    connector = only_connector(write_config(tmp_path), env_file=env_file)
+
+    assert connector.config.name == "from-dotenv"
+    assert connector.config.path == Path("/from-env/reports")  # the real environment wins
+
+
+def test_missing_variable_is_named_in_the_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SOURCE_NAME", "x")
+    monkeypatch.delenv("DOCS_DIR", raising=False)
+
+    with pytest.raises(ConfigError, match=r"DOCS_DIR"):
+        load_config(write_config(tmp_path), env_file=None)
+
+
+def test_unknown_component_type_lists_the_known_ones(tmp_path: Path) -> None:
+    config = YAML.replace("${SOURCE_NAME}", "x").replace("${DOCS_DIR}", ".")
+    config = config.replace("{type: fake}", "{type: telepathy}")
+
+    with pytest.raises(ConfigError, match=r"embedder: unknown type 'telepathy' \(known: fake\)"):
+        build_pipeline(write_config(tmp_path, config))
+
+
+def test_misspelt_component_setting_is_rejected(tmp_path: Path) -> None:
+    config = YAML.replace("${SOURCE_NAME}", "x").replace("${DOCS_DIR}", ".")
+    config = config.replace("size: 200", "sise: 200")
+
+    with pytest.raises(ConfigError, match=r"(?s)chunker 'fixed'.*sise"):
+        build_pipeline(write_config(tmp_path, config))

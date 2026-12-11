@@ -1,0 +1,21 @@
+# Copy to libai.yaml, then:  uv run libai ingest  /  uv run libai search "your query"
+# Secrets never go in this file: write ${VAR} and set VAR in the environment or in .env.
+sources:
+  - type: files
+    name: local-docs          # the Source name every Record carries
+    path: ./tests/fixtures/docs
+    pattern: "**/*.txt"
+extractor:
+  type: text
+chunker:
+  type: fixed
+  size: 500                   # characters
+  overlap: 50
+embedder:
+  type: fake                  # deterministic bag-of-words; no model download
+  dimensions: 256
+sinks:
+  - type: memory
+    path: .libai/index.json   # snapshot so `search` can see what `ingest` wrote
+state:
+  type: memory

@@ -1,0 +1,20 @@
+Develop and maintain modular Python components with consistent interfaces.
+Build reusable connectors for databases, APIs, files, and other information sources.
+Implement data and metadata extraction, preserving source identifiers and traceability.
+Develop configurable chunking methods for different content types.
+Integrate embedding models and providers through standardized interfaces.
+Implement information indexing, including vector and metadata indexing.
+Maintain reliable error handling, logging, configuration, and secure credential handling.
+Write automated tests, maintain documentation, and manage library releases.
+Collaborate with data engineers and AI developers to support new use cases and improve existing capabilities.
+Your qualifications:
+Strong Python programming skills, including object-oriented design and reusable library development.
+Experience with APIs, databases, SQL, and data extraction and processing.
+Practical understanding of document processing for RAG use cases - chunking, embeddings, and information retrieval.
+Experience with automated testing, Git, dependency management, and CI/CD.
+Strong problem-solving and collaboration skills.
+Preferred Skills
+Experience with Graph Databases and Knowledge Graphs (RAG).
+Experience with vector databases, search engines, and retrieval-augmented generation (RAG).
+Familiarity with asynchronous processing, batching, and performance optimization.
+Experience with cloud platforms and data engineering tools.

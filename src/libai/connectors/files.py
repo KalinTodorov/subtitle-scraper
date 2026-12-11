@@ -1,0 +1,43 @@
+"""Connector for a folder of files on the local disk."""
+
+from __future__ import annotations
+
+import asyncio
+import mimetypes
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+from pathlib import Path
+
+from libai.core import BaseComponent, ComponentConfig, Provenance, Record, RecordKey
+
+
+class FileConnectorConfig(ComponentConfig):
+    name: str = "files"  # the Source name every Record from this folder carries
+    path: Path
+    pattern: str = "**/*.txt"
+
+
+class FileConnector(BaseComponent[FileConnectorConfig]):
+    """Yields one Record per matching file; the source id is its relative path."""
+
+    config_model = FileConnectorConfig
+
+    async def fetch(self) -> AsyncIterator[Record]:
+        root = self.config.path
+        if not root.is_dir():
+            raise FileNotFoundError(f"Source folder does not exist: {root}")
+        for path in sorted(p for p in root.glob(self.config.pattern) if p.is_file()):
+            yield Record(
+                key=RecordKey(
+                    source=self.config.name,
+                    source_id=path.relative_to(root).as_posix(),
+                ),
+                content_ref=path.resolve().as_uri(),
+                mime_type=mimetypes.guess_type(path.name)[0] or "application/octet-stream",
+                metadata={"path": str(path), "size": path.stat().st_size},
+                provenance=Provenance(fetched_at=datetime.now(UTC), fetched_by="files"),
+            )
+
+    async def load(self, record: Record) -> bytes:
+        path = self.config.path / record.key.source_id
+        return await asyncio.to_thread(path.read_bytes)

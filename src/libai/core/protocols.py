@@ -1,0 +1,84 @@
+"""One Protocol per pipeline stage: the ports every implementation plugs into.
+
+Protocols are structural: a class satisfies one by having the right methods,
+with no need to inherit from anything. That keeps third-party implementations
+free of any dependency on our base classes.
+
+Every method is async (ADR 0001). Components that hold resources (files,
+connections, clients) are also async context managers; the Pipeline enters
+them before a run and exits them afterwards. BaseComponent provides that.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Sequence
+from typing import Protocol, runtime_checkable
+
+from libai.core.models import (
+    Chunk,
+    Content,
+    EmbeddedChunk,
+    EmbedderIdentity,
+    Record,
+    RecordKey,
+    RecordState,
+    SearchHit,
+)
+
+
+class Connector(Protocol):
+    """Reads Records from one Source."""
+
+    def fetch(self) -> AsyncIterator[Record]:
+        """Yield every Record the Source currently holds, without their payloads."""
+        ...
+
+    async def load(self, record: Record) -> bytes:
+        """Fetch the payload a Record's `content_ref` points to."""
+        ...
+
+
+class Extractor(Protocol):
+    """Turns a Record's payload into Content."""
+
+    async def extract(self, record: Record, payload: bytes) -> Content: ...
+
+
+class Chunker(Protocol):
+    """Cuts Content into Chunks that trace back to their Record and Position."""
+
+    async def chunk(self, record: Record, content: Content) -> Sequence[Chunk]: ...
+
+
+class Embedder(Protocol):
+    """Turns text into vectors. Documents and queries may be embedded differently."""
+
+    @property
+    def identity(self) -> EmbedderIdentity: ...
+
+    async def embed_documents(self, texts: Sequence[str]) -> Sequence[Sequence[float]]: ...
+
+    async def embed_query(self, text: str) -> Sequence[float]: ...
+
+
+class Sink(Protocol):
+    """A destination for indexed Chunks. Writes are idempotent per Record."""
+
+    async def replace(self, key: RecordKey, chunks: Sequence[EmbeddedChunk]) -> None:
+        """Replace everything held for this Record with these Chunks."""
+        ...
+
+
+@runtime_checkable
+class Searchable(Protocol):
+    """A Sink that can answer vector queries (a vector index, not a graph)."""
+
+    async def search(self, vector: Sequence[float], k: int) -> Sequence[SearchHit]: ...
+
+
+class StateStore(Protocol):
+    """Remembers what has been ingested, separately from the Sinks (ADR 0004)."""
+
+    async def get(self, key: RecordKey) -> RecordState | None: ...
+
+    async def put(self, state: RecordState) -> None: ...
