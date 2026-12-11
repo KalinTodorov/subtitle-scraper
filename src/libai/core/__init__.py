@@ -44,6 +44,7 @@ from libai.core.protocols import (
     Searchable,
     Sink,
     StateStore,
+    Tokenizer,
 )
 
 __all__ = [
@@ -85,5 +86,6 @@ __all__ = [
     "Stage",
     "StageError",
     "StateStore",
+    "Tokenizer",
     "open_components",
 ]

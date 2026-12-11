@@ -11,9 +11,13 @@ extractor:
     text/plain: {type: text}
     application/pdf: {type: pdf}   # pypdfium2; {type: pymupdf} needs libai[pymupdf] (AGPL)
 chunker:
-  type: fixed
-  size: 500                   # characters
-  overlap: 50
+  type: recursive             # cuts at paragraphs, then lines, sentences, words
+  max_tokens: 200             # tokens of the embedder's tokenizer (words, for the fake one)
+  overlap: 30
+  # To pick a chunker per MIME type:
+  #   type: router
+  #   routes: {text/csv: {type: whole, max_tokens: 200}}   # short Records stay whole
+  #   default: {type: recursive, max_tokens: 200, overlap: 30}
 embedder:
   type: fake                  # deterministic bag-of-words; no model download
   dimensions: 256

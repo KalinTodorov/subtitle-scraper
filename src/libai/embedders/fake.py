@@ -4,6 +4,9 @@ It is a "hashing trick" bag-of-words: each word is hashed to one of
 `dimensions` buckets with a +1/-1 sign, and the vector is L2-normalised. Texts
 that share words get a positive cosine similarity, which is enough for search
 to find a known sentence. It knows nothing about meaning.
+
+Its tokens are those same words, so it is also a Tokenizer: token chunkers
+size Chunks in words when it is the configured Embedder.
 """
 
 from __future__ import annotations
@@ -36,6 +39,9 @@ class FakeEmbedder(BaseComponent[FakeEmbedderConfig]):
 
     async def embed_query(self, text: str) -> Sequence[float]:
         return self._embed(text)
+
+    def count_tokens(self, text: str) -> int:
+        return len(_WORD.findall(text))
 
     def _embed(self, text: str) -> list[float]:
         vector = [0.0] * self.config.dimensions

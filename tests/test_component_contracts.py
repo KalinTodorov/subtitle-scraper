@@ -8,6 +8,9 @@ import pytest
 from pdfs import make_pdf
 
 from libai.chunkers.fixed import FixedSizeChunker, FixedSizeChunkerConfig
+from libai.chunkers.recursive import RecursiveTokenChunker, RecursiveTokenChunkerConfig
+from libai.chunkers.router import ChunkerRouter
+from libai.chunkers.whole import WholeRecordChunker, WholeRecordChunkerConfig
 from libai.connectors.files import FileConnector, FileConnectorConfig
 from libai.core import Chunker, Connector, Embedder, Extractor, Record, Sink, StateStore
 from libai.embedders.fake import FakeEmbedder, FakeEmbedderConfig
@@ -56,6 +59,56 @@ class TestFixedSizeChunker(ChunkerContract):
     @pytest.fixture
     def chunker(self) -> Chunker:
         return FixedSizeChunker(FixedSizeChunkerConfig(size=40, overlap=10))
+
+    @pytest.fixture
+    def max_chunk_size(self) -> int:
+        return 40
+
+
+#: The tokenizer the token chunkers' contract tests count with: one token per word.
+WORDS = FakeEmbedder(FakeEmbedderConfig())
+
+
+class TokenChunkerContract(ChunkerContract):
+    """Measures Chunks in the tokens the chunker under test counts."""
+
+    size_unit = "tokens"
+
+    def chunk_size(self, text: str) -> int:
+        return WORDS.count_tokens(text)
+
+
+class TestRecursiveTokenChunker(TokenChunkerContract):
+    @pytest.fixture
+    def chunker(self) -> Chunker:
+        return RecursiveTokenChunker(RecursiveTokenChunkerConfig(max_tokens=8, overlap=3), WORDS)
+
+    @pytest.fixture
+    def max_chunk_size(self) -> int:
+        return 8
+
+
+class TestWholeRecordChunker(TokenChunkerContract):
+    @pytest.fixture
+    def chunker(self) -> Chunker:
+        return WholeRecordChunker(WholeRecordChunkerConfig(max_tokens=40), WORDS)
+
+    @pytest.fixture
+    def max_chunk_size(self) -> int:
+        return 40
+
+
+class TestChunkerRouter(TokenChunkerContract):
+    @pytest.fixture
+    def chunker(self) -> Chunker:
+        return ChunkerRouter(
+            {"application/pdf": WholeRecordChunker(WholeRecordChunkerConfig(max_tokens=40), WORDS)},
+            default=RecursiveTokenChunker(RecursiveTokenChunkerConfig(max_tokens=8), WORDS),
+        )
+
+    @pytest.fixture
+    def record(self) -> Record:
+        return self.sample_record().model_copy(update={"mime_type": "application/pdf"})
 
     @pytest.fixture
     def max_chunk_size(self) -> int:

@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from contextlib import AsyncExitStack
-from types import TracebackType
-from typing import Self
+from collections.abc import Iterable, Mapping
 
-from libai.core import Content, ExtractionError, Extractor, Record, open_components
+from libai.core import Content, ExtractionError, Extractor, Record
+from libai.core.routing import Composite, MimeRoutes, bare_mime_type
 
 
-class ExtractorRouter:
+class ExtractorRouter(Composite):
     """Routes on `record.mime_type`: an exact route first, then `type/*`.
 
     MIME parameters (`; charset=...`) and case are ignored. A Record no route
@@ -19,38 +17,19 @@ class ExtractorRouter:
     """
 
     def __init__(self, routes: Mapping[str, Extractor]) -> None:
-        self._routes = {_bare(mime): extractor for mime, extractor in routes.items()}
-        self._stack: AsyncExitStack | None = None
+        self._routes = MimeRoutes(routes)
 
     async def extract(self, record: Record, payload: bytes) -> Content:
-        mime = _bare(record.mime_type)
-        extractor = self._routes.get(mime) or self._routes.get(mime.split("/")[0] + "/*")
+        extractor = self._routes.get(record.mime_type)
         if extractor is None:
-            known = ", ".join(sorted(self._routes)) or "none"
-            raise ExtractionError(f"No extractor for MIME type {mime!r} (routes: {known})")
+            raise ExtractionError(
+                f"No extractor for MIME type {bare_mime_type(record.mime_type)!r}"
+                f" (routes: {self._routes})"
+            )
         return await extractor.extract(record, payload)
 
-    async def __aenter__(self) -> Self:
-        if self._stack is not None:
-            raise RuntimeError("ExtractorRouter is already open")
-        # One extractor may serve several routes; open it once.
-        unique = {id(extractor): extractor for extractor in self._routes.values()}
-        self._stack = await open_components(unique.values())
-        return self
-
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        tb: TracebackType | None,
-    ) -> None:
-        stack, self._stack = self._stack, None
-        if stack is not None:
-            await stack.aclose()
+    def children(self) -> Iterable[object]:
+        return self._routes.targets()
 
     def __repr__(self) -> str:
         return f"ExtractorRouter({self._routes!r})"
-
-
-def _bare(mime_type: str) -> str:
-    return mime_type.split(";")[0].strip().lower()

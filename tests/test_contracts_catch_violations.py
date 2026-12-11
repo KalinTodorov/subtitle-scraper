@@ -545,3 +545,23 @@ def test_connector_contract_catches_a_connector_that_cannot_reopen() -> None:
         ConnectorContract().test_reopens_cleanly_after_a_partial_fetch(
             ListConnector(single_use=True)
         )
+
+
+class WordLimitContract(ChunkerContract):
+    """Measures Chunks in words, as a token chunker's contract test would."""
+
+    size_unit = "words"
+
+    def chunk_size(self, text: str) -> int:
+        return len(text.split())
+
+
+def test_chunker_contract_measures_size_with_the_chunk_size_hook() -> None:
+    # Ten characters fit a limit of 10, but hold several words, over a limit of 1.
+    with pytest.raises(AssertionError, match=r"has \d+ words"):
+        WordLimitContract().test_no_chunk_exceeds_the_size_limit(
+            SectionChunker(size=10),
+            ChunkerContract.sample_record(),
+            ChunkerContract.sample_content(),
+            1,
+        )

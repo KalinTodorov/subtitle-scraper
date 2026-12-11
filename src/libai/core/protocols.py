@@ -67,6 +67,18 @@ class Embedder(Protocol):
     async def embed_query(self, text: str) -> Sequence[float]: ...
 
 
+@runtime_checkable
+class Tokenizer(Protocol):
+    """Counts tokens the way an Embedder's model does, so Chunks can be sized to fit it.
+
+    An Embedder that can count its own tokens implements this too. Unlike the
+    stage methods, `count_tokens` is synchronous: it is CPU-bound, and a chunker
+    calls it many times per Record.
+    """
+
+    def count_tokens(self, text: str) -> int: ...
+
+
 class Sink(Protocol):
     """A destination for indexed Chunks. Writes are idempotent per Record."""
 

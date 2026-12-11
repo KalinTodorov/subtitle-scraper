@@ -22,6 +22,9 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from libai.chunkers.fixed import FixedSizeChunker, FixedSizeChunkerConfig
+from libai.chunkers.recursive import RecursiveTokenChunker, RecursiveTokenChunkerConfig
+from libai.chunkers.router import ChunkerRouter
+from libai.chunkers.whole import WholeRecordChunker, WholeRecordChunkerConfig
 from libai.connectors.files import FileConnector, FileConnectorConfig
 from libai.core import (
     Chunker,
@@ -31,6 +34,7 @@ from libai.core import (
     Extractor,
     Sink,
     StateStore,
+    Tokenizer,
 )
 from libai.embedders.fake import FakeEmbedder, FakeEmbedderConfig
 from libai.extractors.pdf import PdfExtractor, PdfExtractorConfig
@@ -68,6 +72,10 @@ class Registry[T]:
     ) -> None:
         self._entries[name] = _Registration(config_model, build)
 
+    def unregister(self, name: str) -> None:
+        """Forget a type, as a test that registered one for itself does afterwards."""
+        self._entries.pop(name, None)
+
     def create(self, spec: Mapping[str, Any]) -> T:
         settings = dict(spec)
         name = settings.pop("type", None)
@@ -89,7 +97,11 @@ class Registry[T]:
 
 CONNECTORS: Registry[Connector] = Registry("connector")
 EXTRACTORS: Registry[Extractor] = Registry("extractor")
-CHUNKERS: Registry[Chunker] = Registry("chunker")
+#: A chunker is built in two steps, because a token chunker counts with the Embedder's
+#: tokenizer: its config first, then the Embedder the Pipeline will use.
+type ChunkerFactory = Callable[[Embedder], Chunker]
+
+CHUNKERS: Registry[ChunkerFactory] = Registry("chunker")
 EMBEDDERS: Registry[Embedder] = Registry("embedder")
 SINKS: Registry[Sink] = Registry("sink")
 STATE_STORES: Registry[StateStore] = Registry("state")
@@ -105,12 +117,57 @@ def _build_router(config: ExtractorRouterConfig) -> ExtractorRouter:
     return ExtractorRouter({mime: EXTRACTORS.create(spec) for mime, spec in config.routes.items()})
 
 
+class ChunkerRouterConfig(ComponentConfig):
+    """`routes` maps a MIME type (or `type/*`) to a chunker section; `default` takes the rest."""
+
+    routes: dict[str, dict[str, Any]] = Field(min_length=1)
+    default: dict[str, Any] | None = None
+
+
+def _build_chunker_router(config: ChunkerRouterConfig) -> ChunkerFactory:
+    routes = {mime: CHUNKERS.create(spec) for mime, spec in config.routes.items()}
+    default = None if config.default is None else CHUNKERS.create(config.default)
+
+    def build(embedder: Embedder) -> Chunker:
+        return ChunkerRouter(
+            {mime: factory(embedder) for mime, factory in routes.items()},
+            default=None if default is None else default(embedder),
+        )
+
+    return build
+
+
+def _tokenizer(embedder: Embedder, chunker: str) -> Tokenizer:
+    """The Embedder itself, if it can count its own tokens."""
+    if not isinstance(embedder, Tokenizer):
+        raise ConfigError(
+            f"chunker {chunker!r} sizes Chunks in tokens, but embedder"
+            f" {type(embedder).__name__} cannot count tokens; use a character chunker ('fixed')"
+        )
+    return embedder
+
+
+def _build_fixed(config: FixedSizeChunkerConfig) -> ChunkerFactory:
+    return lambda embedder: FixedSizeChunker(config)
+
+
+def _build_recursive(config: RecursiveTokenChunkerConfig) -> ChunkerFactory:
+    return lambda embedder: RecursiveTokenChunker(config, _tokenizer(embedder, "recursive"))
+
+
+def _build_whole(config: WholeRecordChunkerConfig) -> ChunkerFactory:
+    return lambda embedder: WholeRecordChunker(config, _tokenizer(embedder, "whole"))
+
+
 CONNECTORS.register("files", FileConnectorConfig, FileConnector)
 EXTRACTORS.register("text", TextExtractorConfig, TextExtractor)
 EXTRACTORS.register("pdf", PdfExtractorConfig, PdfExtractor)
 EXTRACTORS.register("pymupdf", PyMuPdfExtractorConfig, PyMuPdfExtractor)
 EXTRACTORS.register("router", ExtractorRouterConfig, _build_router)
-CHUNKERS.register("fixed", FixedSizeChunkerConfig, FixedSizeChunker)
+CHUNKERS.register("fixed", FixedSizeChunkerConfig, _build_fixed)
+CHUNKERS.register("recursive", RecursiveTokenChunkerConfig, _build_recursive)
+CHUNKERS.register("whole", WholeRecordChunkerConfig, _build_whole)
+CHUNKERS.register("router", ChunkerRouterConfig, _build_chunker_router)
 EMBEDDERS.register("fake", FakeEmbedderConfig, FakeEmbedder)
 SINKS.register("memory", MemorySinkConfig, MemorySink)
 STATE_STORES.register("memory", MemoryStateStoreConfig, MemoryStateStore)
@@ -199,11 +256,12 @@ def build_pipeline(config: PipelineConfig | Mapping[str, Any] | Path) -> Pipelin
         config = load_config(config)
     elif not isinstance(config, PipelineConfig):
         config = parse_config(config)
+    embedder = EMBEDDERS.create(config.embedder)
     return Pipeline(
         connectors=[CONNECTORS.create(spec) for spec in config.sources],
         extractor=EXTRACTORS.create(config.extractor),
-        chunker=CHUNKERS.create(config.chunker),
-        embedder=EMBEDDERS.create(config.embedder),
+        chunker=CHUNKERS.create(config.chunker)(embedder),
+        embedder=embedder,
         sinks=[SINKS.create(spec) for spec in config.sinks],
         state=STATE_STORES.create(config.state),
     )

@@ -145,8 +145,9 @@ Pipeline offers `run_sync()`, `runs_sync()` and `search_sync()` for callers with
 |---|---|---|
 | `Connector` | `source` names its Source; `fetch()` yields that Source's Records; `load(record)` returns a payload's bytes. | `FileConnector`: one Record per file, source id = relative path, Fingerprint = modification time + size |
 | `Extractor` | `extract(record, payload)` → Content. | `TextExtractor`: one section spanning the decoded text; `PdfExtractor` (pypdfium2) and the optional `PyMuPdfExtractor`: one section per page, with its page in its Position; `ExtractorRouter`: hands each Record to an extractor chosen by MIME type |
-| `Chunker` | `chunk(record, content)` → Chunks. | `FixedSizeChunker`: character windows with overlap |
+| `Chunker` | `chunk(record, content)` → Chunks. | `FixedSizeChunker`: character windows with overlap; `RecursiveTokenChunker`: at most `max_tokens` tokens, cut at paragraphs, then lines, sentences, words; `WholeRecordChunker`: one Chunk per section, so a short Record is one Chunk; `ChunkerRouter`: hands each Record to a chunker chosen by MIME type |
 | `Embedder` | `identity`, `embed_documents(texts)`, `embed_query(text)`. | `FakeEmbedder`: hashed bag-of-words, deterministic |
+| `Tokenizer` | `count_tokens(text)`: an Embedder that can count its own tokens, so token chunkers size Chunks to fit its model. Synchronous, unlike the stage methods: it is CPU-bound and called many times per Record. | `FakeEmbedder` (one token per word) |
 | `Sink` | `replace(key, chunks)`: idempotent "replace everything for this Record". | `MemorySink` |
 | `Searchable` | `search(vector, k)`: a Sink that can answer vector queries. | `MemorySink` |
 | `Observer` | `notify(event)`: hears every event of a run, in order. | `RunReport`; the CLI's progress display |
@@ -174,7 +175,7 @@ component:
 ```yaml
 sources: [{type: files, name: local-docs, path: ./docs}]
 extractor: {type: router, routes: {text/plain: {type: text}, application/pdf: {type: pdf}}}
-chunker: {type: fixed, size: 500, overlap: 50}
+chunker: {type: router, routes: {text/csv: {type: whole}}, default: {type: recursive, max_tokens: 200}}
 embedder: {type: fake}
 sinks: [{type: memory, path: .libai/index.json}]
 state: {type: sqlite, path: .libai/state.db}
@@ -193,6 +194,15 @@ The `router` extractor's `routes` map a MIME type, or `type/*` for any subtype, 
 extractor section of its own. A Record whose MIME type no route takes raises
 `ExtractionError`, so it becomes a Failed Record and the run goes on. The Pipeline opens only
 the router, so the router opens and closes the extractors it routes to.
+
+Chunk sizes are in characters for `fixed` and in tokens for `recursive` and `whole`. A token
+chunker counts with the configured Embedder's tokenizer, so Chunks always fit the model that
+embeds them. `build_pipeline()` builds the Embedder first and hands it to the chunker; an
+Embedder that is not a `Tokenizer` is a `ConfigError` for a token chunker. The `router`
+chunker takes `routes` like the `router` extractor, plus an optional `default` for any other
+MIME type; without one, an unrouted Record raises `ChunkingError` and becomes a Failed Record.
+Both routers share `MimeRoutes` and `Composite` (`core/routing.py`), and implement the same
+Protocol as what they route to (the Composite pattern).
 
 **Secrets** are never written in YAML. A value such as `${API_KEY}` is replaced from the
 environment, or else from `.env` (read with pydantic-settings). A missing variable is a
@@ -238,7 +248,7 @@ manager (as the Pipeline does) and closes it afterwards. Checks run their async 
 |---|---|---|
 | `ConnectorContract` | `connector` (a Source with at least one Record) | Records have non-empty, unique keys and carry the Connector's `source`; Fingerprints are stable across two fetches; every Record loads as bytes; it closes after a partial fetch and opens again cleanly |
 | `ExtractorContract` | `extractor`, `payload` (sample bytes); optionally `record` | the payload gives non-blank Content; the same payload gives the same Content Hash; section offsets span exactly their text; sections are in order without overlap |
-| `ChunkerContract` | `chunker`, `max_chunk_size`; optionally `record`, `content` | every Chunk carries its Record's key and ordinals 0..n-1; each Chunk's Position lies in one section whose text at those offsets is the Chunk's text; no empty Chunks; no Chunk over `max_chunk_size`; blank Content gives none |
+| `ChunkerContract` | `chunker`, `max_chunk_size`; optionally `record`, `content` | every Chunk carries its Record's key and ordinals 0..n-1; each Chunk's Position lies in one section whose text at those offsets is the Chunk's text; no empty Chunks; no Chunk over `max_chunk_size`, as `chunk_size(text)` measures it (characters by default; a token chunker's test overrides it to count tokens, and `size_unit` to say so); blank Content gives none |
 | `EmbedderContract` | `embedder`; optionally `tolerance` | vectors have `identity.dimensions`; a batch gives one vector per text, in order; an empty batch gives none |
 | `SinkContract` | `sink`; optionally `dimensions` | replacing a Record twice leaves one copy of its Chunks; replacing with fewer (or no) Chunks removes the rest; other Records are untouched; if `Searchable`, search returns at most `k` hits, best first |
 | `StateStoreContract` | `state_store` | put then get round-trips; an unknown Record has no state; a later put wins; the same source id in two Sources stays apart; `keys` lists one Source's Records only; a deleted Record is gone and deleting an unknown one is no error; events come back per run in the order added, with every field; runs are listed oldest first |

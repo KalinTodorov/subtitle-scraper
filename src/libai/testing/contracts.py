@@ -242,7 +242,16 @@ class ChunkerContract:
 
     The checks cut `content` (by default a two-page sample with a blank section
     between the pages) from `record`; override those fixtures to use your own.
+    Sizes are in characters unless you override `chunk_size` (and `size_unit`),
+    for example to count a token chunker's tokens.
     """
+
+    #: What `chunk_size` counts, for failure messages.
+    size_unit = "characters"
+
+    def chunk_size(self, text: str) -> int:
+        """The size of one Chunk's text, in the units `max_chunk_size` uses."""
+        return len(text)
 
     @pytest.fixture
     def chunker(self) -> Chunker:
@@ -250,7 +259,7 @@ class ChunkerContract:
 
     @pytest.fixture
     def max_chunk_size(self) -> int:
-        """The longest Chunk text, in characters, the `chunker` fixture may produce."""
+        """The largest Chunk, as `chunk_size` measures it, the `chunker` fixture may produce."""
         raise NotImplementedError("Override `max_chunk_size` to match the `chunker` fixture")
 
     @pytest.fixture
@@ -302,8 +311,8 @@ class ChunkerContract:
         self, chunker: Chunker, record: Record, content: Content, max_chunk_size: int
     ) -> None:
         for chunk in _chunk(chunker, record, content):
-            size = len(chunk.text)
-            assert size <= max_chunk_size, f"Chunk {chunk.ordinal} has {size} characters"
+            size = self.chunk_size(chunk.text)
+            assert size <= max_chunk_size, f"Chunk {chunk.ordinal} has {size} {self.size_unit}"
 
     def test_blank_content_gives_no_chunks(self, chunker: Chunker, record: Record) -> None:
         assert _chunk(chunker, record, Content(sections=())) == []
