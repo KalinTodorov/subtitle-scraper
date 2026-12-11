@@ -250,6 +250,11 @@ dependencies = [
     { name = "pyyaml" },
 ]
 
+[package.optional-dependencies]
+testing = [
+    { name = "pytest" },
+]
+
 [package.dev-dependencies]
 dev = [
     { name = "import-linter" },
@@ -265,8 +270,10 @@ dev = [
 requires-dist = [
     { name = "pydantic", specifier = ">=2.7" },
     { name = "pydantic-settings", specifier = ">=2.3" },
+    { name = "pytest", marker = "extra == 'testing'", specifier = ">=8.3" },
     { name = "pyyaml", specifier = ">=6.0" },
 ]
+provides-extras = ["testing"]
 
 [package.metadata.requires-dev]
 dev = [

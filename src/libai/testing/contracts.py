@@ -1,0 +1,538 @@
+"""Contract test suites: one per Protocol, inherited by every implementation's tests.
+
+A contract is a pytest class whose name does not start with `Test`, so pytest
+collects it only through a subclass. The subclass provides the component under
+test by overriding a fixture, and inherits every check:
+
+    class TestMemorySink(SinkContract):
+        @pytest.fixture
+        def sink(self) -> Sink:
+            return MemorySink(MemorySinkConfig())
+
+Checks are plain synchronous methods that run their async body with
+`asyncio.run`, so the suites need only pytest (no async plugin), and a check can
+also be called directly with a component to show it rejects a broken one.
+
+Fixtures return components unopened. Each check opens a component that is an
+async context manager, as the Pipeline does, and closes it at the end.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator, Coroutine
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+
+from libai.core import (
+    Chunk,
+    Chunker,
+    Connector,
+    Content,
+    EmbeddedChunk,
+    Embedder,
+    Extractor,
+    Position,
+    Provenance,
+    Record,
+    RecordKey,
+    RecordState,
+    RecordStatus,
+    Searchable,
+    Section,
+    Sink,
+    StateStore,
+)
+
+
+def run[T](coroutine: Coroutine[Any, Any, T]) -> T:
+    """Run one check's async body on a fresh event loop."""
+    return asyncio.run(coroutine)
+
+
+@asynccontextmanager
+async def opened[C](component: C) -> AsyncIterator[C]:
+    """Open the component for the duration of the block if it holds resources."""
+    if isinstance(component, AbstractAsyncContextManager):
+        async with component:
+            yield component
+    else:
+        yield component
+
+
+def make_record(source_id: str = "doc-1", source: str = "contract") -> Record:
+    """A Record for checks that need one but do not care where it came from."""
+    return Record(
+        key=RecordKey(source=source, source_id=source_id),
+        content_ref=f"contract://{source}/{source_id}",
+        mime_type="text/plain",
+        provenance=Provenance(fetched_at=datetime(2026, 1, 1, tzinfo=UTC), fetched_by="contract"),
+    )
+
+
+def _state(key: RecordKey, content_hash: str = "hash-1") -> RecordState:
+    return RecordState(
+        key=key, fingerprint="fp-1", content_hash=content_hash, status=RecordStatus.DONE
+    )
+
+
+class ConnectorContract:
+    """What every Connector must do. Override the `connector` fixture.
+
+    The `connector` fixture must point at a Source holding at least one Record,
+    and the Source must not change while the checks run.
+    """
+
+    @pytest.fixture
+    def connector(self) -> Connector:
+        raise NotImplementedError("Override the `connector` fixture with the Connector under test")
+
+    def test_records_have_unique_non_empty_keys(self, connector: Connector) -> None:
+        records = run(_fetch_all(connector))
+        assert records, "the `connector` fixture's Source must hold at least one Record"
+        for record in records:
+            assert record.key.source.strip(), f"{record.key!r} has no source name"
+            assert record.key.source_id.strip(), f"{record.key!r} has no source id"
+        keys = [record.key for record in records]
+        assert len(set(keys)) == len(keys), "two Records share a key"
+
+    def test_fingerprints_are_stable_across_fetches(self, connector: Connector) -> None:
+        async def check() -> None:
+            async with opened(connector) as c:
+                first = {record.key: record.fingerprint async for record in c.fetch()}
+                second = {record.key: record.fingerprint async for record in c.fetch()}
+                assert first == second, "an unchanged Source must give the same Fingerprints"
+
+        run(check())
+
+    def test_every_record_loads(self, connector: Connector) -> None:
+        async def check() -> None:
+            async with opened(connector) as c:
+                async for record in c.fetch():
+                    payload = await c.load(record)
+                    assert isinstance(payload, bytes), f"{record.key} did not load as bytes"
+
+        run(check())
+
+    def test_reopens_cleanly_after_a_partial_fetch(self, connector: Connector) -> None:
+        """Stopping early and closing must release everything, so the next run starts fresh."""
+
+        async def check() -> None:
+            async with opened(connector) as c:
+                records = c.fetch()
+                first = await anext(records)
+                aclose = getattr(records, "aclose", None)
+                if aclose is not None:
+                    await aclose()
+            again = await _fetch_all(connector)
+            assert first.key in {record.key for record in again}
+
+        run(check())
+
+
+async def _fetch_all(connector: Connector) -> list[Record]:
+    async with opened(connector) as c:
+        return [record async for record in c.fetch()]
+
+
+class ExtractorContract:
+    """What every Extractor must do. Override `extractor` and `payload`.
+
+    `payload` is a sample of the bytes the extractor reads (a small PDF for a PDF
+    extractor); override `record` too if the extractor looks at the Record.
+    Offsets are checked only where a section has both `start` and `end`.
+    """
+
+    @pytest.fixture
+    def extractor(self) -> Extractor:
+        raise NotImplementedError("Override the `extractor` fixture with the Extractor under test")
+
+    @pytest.fixture
+    def payload(self) -> bytes:
+        raise NotImplementedError("Override `payload` with sample bytes the extractor can read")
+
+    @pytest.fixture
+    def record(self) -> Record:
+        return self.sample_record()
+
+    @staticmethod
+    def sample_record() -> Record:
+        return make_record("sample")
+
+    def test_payload_gives_some_text(
+        self, extractor: Extractor, record: Record, payload: bytes
+    ) -> None:
+        content = _extract(extractor, record, payload)
+        assert any(section.text.strip() for section in content.sections)
+
+    def test_same_payload_gives_same_content(
+        self, extractor: Extractor, record: Record, payload: bytes
+    ) -> None:
+        first = _extract(extractor, record, payload)
+        second = _extract(extractor, record, payload)
+        unstable = "extraction must be deterministic, or every run would look like a change"
+        assert first.content_hash() == second.content_hash(), unstable
+
+    def test_section_offsets_match_their_text(
+        self, extractor: Extractor, record: Record, payload: bytes
+    ) -> None:
+        for index, section in enumerate(_extract(extractor, record, payload).sections):
+            start, end = section.position.start, section.position.end
+            if start is not None and end is not None:
+                held = len(section.text)
+                assert end - start == held, f"section {index} spans {end - start} but holds {held}"
+
+    def test_sections_are_in_order_without_overlap(
+        self, extractor: Extractor, record: Record, payload: bytes
+    ) -> None:
+        previous_end = 0
+        for index, section in enumerate(_extract(extractor, record, payload).sections):
+            start, end = section.position.start, section.position.end
+            if start is not None and end is not None:
+                assert start >= previous_end, (
+                    f"section {index} starts at {start}, before the previous one ends"
+                    f" ({previous_end})"
+                )
+                previous_end = end
+
+
+def _extract(extractor: Extractor, record: Record, payload: bytes) -> Content:
+    async def go() -> Content:
+        async with opened(extractor) as e:
+            return await e.extract(record, payload)
+
+    return run(go())
+
+
+_FIRST_PAGE = (
+    "The road to the northern districts was rebuilt in 2019, cutting the travel time "
+    "from mountain villages to the nearest health post from four hours to ninety minutes."
+)
+_SECOND_PAGE = (
+    "Girls' secondary school enrolment rose by a third once the stipend began.\n\n"
+    "The stipend is paid each term to families whose daughters attend at least "
+    "eighty percent of classes."
+)
+
+
+def _section(text: str, start: int, page: int) -> Section:
+    return Section(text=text, position=Position(start=start, end=start + len(text), page=page))
+
+
+class ChunkerContract:
+    """What every Chunker must do. Override `chunker` and `max_chunk_size`.
+
+    The checks cut `content` (by default a two-page sample with a blank section
+    between the pages) from `record`; override those fixtures to use your own.
+    """
+
+    @pytest.fixture
+    def chunker(self) -> Chunker:
+        raise NotImplementedError("Override the `chunker` fixture with the Chunker under test")
+
+    @pytest.fixture
+    def max_chunk_size(self) -> int:
+        """The longest Chunk text, in characters, the `chunker` fixture may produce."""
+        raise NotImplementedError("Override `max_chunk_size` to match the `chunker` fixture")
+
+    @pytest.fixture
+    def record(self) -> Record:
+        return self.sample_record()
+
+    @pytest.fixture
+    def content(self) -> Content:
+        return self.sample_content()
+
+    @staticmethod
+    def sample_record() -> Record:
+        return make_record("report.pdf")
+
+    @staticmethod
+    def sample_content() -> Content:
+        blank_start = len(_FIRST_PAGE)
+        second_start = blank_start + 1000  # offsets need not be contiguous
+        return Content(
+            sections=(
+                _section(_FIRST_PAGE, 0, page=1),
+                _section("  \n\t ", blank_start, page=1),
+                _section(_SECOND_PAGE, second_start, page=2),
+            )
+        )
+
+    def test_chunks_trace_to_their_record(
+        self, chunker: Chunker, record: Record, content: Content
+    ) -> None:
+        chunks = _chunk(chunker, record, content)
+        assert chunks, "non-empty Content must give at least one Chunk"
+        assert all(chunk.key == record.key for chunk in chunks)
+        assert [chunk.ordinal for chunk in chunks] == list(range(len(chunks)))
+
+    def test_chunk_positions_point_at_their_text(
+        self, chunker: Chunker, record: Record, content: Content
+    ) -> None:
+        for chunk in _chunk(chunker, record, content):
+            assert any(_section_holds(section, chunk) for section in content.sections), (
+                f"Chunk {chunk.ordinal} at {chunk.position} is not the text "
+                f"{chunk.text!r} of any one section"
+            )
+
+    def test_no_chunk_is_empty(self, chunker: Chunker, record: Record, content: Content) -> None:
+        for chunk in _chunk(chunker, record, content):
+            assert chunk.text.strip(), f"Chunk {chunk.ordinal} is empty or only whitespace"
+
+    def test_no_chunk_exceeds_the_size_limit(
+        self, chunker: Chunker, record: Record, content: Content, max_chunk_size: int
+    ) -> None:
+        for chunk in _chunk(chunker, record, content):
+            size = len(chunk.text)
+            assert size <= max_chunk_size, f"Chunk {chunk.ordinal} has {size} characters"
+
+    def test_blank_content_gives_no_chunks(self, chunker: Chunker, record: Record) -> None:
+        assert _chunk(chunker, record, Content(sections=())) == []
+        blank = Content(sections=(_section(" \n ", 0, page=1),))
+        assert _chunk(chunker, record, blank) == []
+
+
+def _chunk(chunker: Chunker, record: Record, content: Content) -> list[Chunk]:
+    async def go() -> list[Chunk]:
+        async with opened(chunker) as c:
+            return list(await c.chunk(record, content))
+
+    return run(go())
+
+
+def _section_holds(section: Section, chunk: Chunk) -> bool:
+    """True if the Chunk's Position lies in this section and its text is what sits there."""
+    at, of = chunk.position, section.position
+    if (at.page, at.row) != (of.page, of.row):
+        return False
+    if at.start is None or at.end is None or of.start is None or of.end is None:
+        return at.start is None and chunk.text in section.text
+    if not of.start <= at.start <= at.end <= of.end:
+        return False
+    return section.text[at.start - of.start : at.end - of.start] == chunk.text
+
+
+_TEXTS = (
+    "Rice harvest",
+    "Rural roads cut travel time to health posts",
+    "Girls' secondary school enrolment rose once the stipend began",
+)
+
+
+class EmbedderContract:
+    """What every Embedder must do. Override the `embedder` fixture.
+
+    `tolerance` allows for providers whose vectors vary slightly between calls.
+    """
+
+    tolerance = 1e-4
+
+    @pytest.fixture
+    def embedder(self) -> Embedder:
+        raise NotImplementedError("Override the `embedder` fixture with the Embedder under test")
+
+    def test_vectors_have_the_declared_dimensions(self, embedder: Embedder) -> None:
+        async def check() -> None:
+            async with opened(embedder) as e:
+                dimensions = e.identity.dimensions
+                for vector in await e.embed_documents(_TEXTS):
+                    assert len(vector) == dimensions
+                assert len(await e.embed_query(_TEXTS[0])) == dimensions
+
+        run(check())
+
+    def test_documents_get_one_vector_each_in_order(self, embedder: Embedder) -> None:
+        async def check() -> None:
+            async with opened(embedder) as e:
+                batch = [list(vector) for vector in await e.embed_documents(_TEXTS)]
+                assert len(batch) == len(_TEXTS), "one vector per text"
+                for text, vector in zip(_TEXTS, batch, strict=True):
+                    (alone,) = await e.embed_documents([text])
+                    expected = pytest.approx(list(alone), abs=self.tolerance)
+                    assert vector == expected, f"{text!r} embeds differently in a batch"
+
+        run(check())
+
+    def test_empty_batch_gives_no_vectors(self, embedder: Embedder) -> None:
+        async def check() -> None:
+            async with opened(embedder) as e:
+                assert list(await e.embed_documents([])) == []
+
+        run(check())
+
+
+def _embedded(
+    key: RecordKey, count: int, dimensions: int, label: str = "v1"
+) -> list[EmbeddedChunk]:
+    """`count` Chunks of one Record, each with a distinct non-zero vector."""
+    chunks: list[EmbeddedChunk] = []
+    for ordinal in range(count):
+        vector = [0.1] * dimensions
+        vector[ordinal % dimensions] = 1.0 + ordinal
+        chunks.append(
+            EmbeddedChunk(
+                chunk=Chunk(
+                    key=key,
+                    ordinal=ordinal,
+                    text=f"{label} chunk {ordinal} of {key}",
+                    position=Position(start=ordinal * 10, end=ordinal * 10 + 10),
+                ),
+                vector=tuple(vector),
+            )
+        )
+    return chunks
+
+
+class SinkContract:
+    """What every Sink must do. Override the `sink` fixture, and `dimensions` if needed.
+
+    The checks observe a Sink through `Searchable.search`. A Sink that cannot
+    search (a graph, say) must override `stored_chunks` to read back what it holds.
+    """
+
+    #: Enough to return every Chunk any check writes.
+    search_limit = 1000
+
+    @pytest.fixture
+    def sink(self) -> Sink:
+        raise NotImplementedError("Override the `sink` fixture with the Sink under test")
+
+    @pytest.fixture
+    def dimensions(self) -> int:
+        """Vector length the checks write; the `sink` fixture may depend on it."""
+        return 4
+
+    async def stored_chunks(self, sink: Sink, key: RecordKey, dimensions: int) -> list[Chunk]:
+        """Every Chunk the Sink holds for this Record, in ordinal order."""
+        if not isinstance(sink, Searchable):
+            raise NotImplementedError(
+                f"{type(sink).__name__} is not Searchable: override stored_chunks()"
+            )
+        hits = await sink.search([1.0] * dimensions, self.search_limit)
+        return sorted((hit.chunk for hit in hits if hit.chunk.key == key), key=_by_ordinal)
+
+    def test_replacing_a_record_twice_leaves_one_copy(self, sink: Sink, dimensions: int) -> None:
+        async def check() -> None:
+            async with opened(sink) as s:
+                key = make_record().key
+                chunks = _embedded(key, 3, dimensions)
+                await s.replace(key, chunks)
+                await s.replace(key, chunks)
+                assert await self.stored_chunks(s, key, dimensions) == [c.chunk for c in chunks]
+
+        run(check())
+
+    def test_replace_with_fewer_chunks_removes_the_rest(self, sink: Sink, dimensions: int) -> None:
+        async def check() -> None:
+            async with opened(sink) as s:
+                key = make_record().key
+                await s.replace(key, _embedded(key, 3, dimensions, label="old"))
+                newer = _embedded(key, 1, dimensions, label="new")
+                await s.replace(key, newer)
+                assert await self.stored_chunks(s, key, dimensions) == [newer[0].chunk]
+                await s.replace(key, [])
+                assert await self.stored_chunks(s, key, dimensions) == []
+
+        run(check())
+
+    def test_replacing_one_record_leaves_others_untouched(
+        self, sink: Sink, dimensions: int
+    ) -> None:
+        async def check() -> None:
+            async with opened(sink) as s:
+                kept, changed = make_record("kept").key, make_record("changed").key
+                kept_chunks = _embedded(kept, 2, dimensions)
+                await s.replace(kept, kept_chunks)
+                await s.replace(changed, _embedded(changed, 2, dimensions))
+                await s.replace(changed, _embedded(changed, 1, dimensions, label="v2"))
+                assert await self.stored_chunks(s, kept, dimensions) == [
+                    c.chunk for c in kept_chunks
+                ]
+
+        run(check())
+
+    # -- Searchable Sinks only ---------------------------------------------
+
+    def test_search_returns_at_most_k_hits(self, sink: Sink, dimensions: int) -> None:
+        async def check() -> None:
+            async with opened(sink) as s:
+                searchable = _searchable_or_skip(s)
+                key = make_record().key
+                await s.replace(key, _embedded(key, 3, dimensions))
+                assert len(await searchable.search([1.0] * dimensions, 2)) == 2
+
+        run(check())
+
+    def test_search_ranks_the_matching_vector_first(self, sink: Sink, dimensions: int) -> None:
+        async def check() -> None:
+            async with opened(sink) as s:
+                searchable = _searchable_or_skip(s)
+                key = make_record().key
+                chunks = _embedded(key, 3, dimensions)
+                await s.replace(key, chunks)
+                hits = await searchable.search(chunks[1].vector, 3)
+                assert hits[0].chunk == chunks[1].chunk
+                scores = [hit.score for hit in hits]
+                assert scores == sorted(scores, reverse=True), "hits must be best first"
+
+        run(check())
+
+
+def _by_ordinal(chunk: Chunk) -> int:
+    return chunk.ordinal
+
+
+def _searchable_or_skip(sink: Sink) -> Searchable:
+    if not isinstance(sink, Searchable):
+        pytest.skip(f"{type(sink).__name__} is not Searchable")
+    return sink
+
+
+class StateStoreContract:
+    """What every StateStore must do. Override the `state_store` fixture."""
+
+    @pytest.fixture
+    def state_store(self) -> StateStore:
+        raise NotImplementedError("Override the `state_store` fixture with the store under test")
+
+    def test_put_state_can_be_read_back(self, state_store: StateStore) -> None:
+        async def check() -> None:
+            async with opened(state_store) as store:
+                state = _state(make_record().key)
+                await store.put(state)
+                assert await store.get(state.key) == state
+
+        run(check())
+
+    def test_unknown_record_has_no_state(self, state_store: StateStore) -> None:
+        async def check() -> None:
+            async with opened(state_store) as store:
+                assert await store.get(make_record("never-put").key) is None
+
+        run(check())
+
+    def test_later_put_replaces_earlier_state(self, state_store: StateStore) -> None:
+        async def check() -> None:
+            async with opened(state_store) as store:
+                key = make_record().key
+                await store.put(_state(key, content_hash="old"))
+                await store.put(_state(key, content_hash="new"))
+                assert await store.get(key) == _state(key, content_hash="new")
+
+        run(check())
+
+    def test_records_from_different_sources_are_kept_apart(self, state_store: StateStore) -> None:
+        async def check() -> None:
+            async with opened(state_store) as store:
+                first = make_record("same-id", source="source-a").key
+                second = make_record("same-id", source="source-b").key
+                await store.put(_state(first, content_hash="a"))
+                await store.put(_state(second, content_hash="b"))
+                assert await store.get(first) == _state(first, content_hash="a")
+                assert await store.get(second) == _state(second, content_hash="b")
+
+        run(check())

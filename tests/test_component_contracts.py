@@ -1,0 +1,76 @@
+"""Every built-in implementation runs the contract suite of the Protocol it implements."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from libai.chunkers.fixed import FixedSizeChunker, FixedSizeChunkerConfig
+from libai.connectors.files import FileConnector, FileConnectorConfig
+from libai.core import Chunker, Connector, Embedder, Extractor, Sink, StateStore
+from libai.embedders.fake import FakeEmbedder, FakeEmbedderConfig
+from libai.extractors.text import TextExtractor, TextExtractorConfig
+from libai.sinks.memory import MemorySink, MemorySinkConfig
+from libai.state.memory import MemoryStateStore, MemoryStateStoreConfig
+from libai.testing import (
+    ChunkerContract,
+    ConnectorContract,
+    EmbedderContract,
+    ExtractorContract,
+    SinkContract,
+    StateStoreContract,
+)
+
+
+class TestMemoryStateStore(StateStoreContract):
+    @pytest.fixture
+    def state_store(self) -> StateStore:
+        return MemoryStateStore(MemoryStateStoreConfig())
+
+
+class TestMemorySink(SinkContract):
+    @pytest.fixture
+    def sink(self) -> Sink:
+        return MemorySink(MemorySinkConfig())
+
+
+class TestMemorySinkWithSnapshot(SinkContract):
+    @pytest.fixture
+    def sink(self, tmp_path: Path) -> Sink:
+        return MemorySink(MemorySinkConfig(path=tmp_path / "index.json"))
+
+
+class TestFixedSizeChunker(ChunkerContract):
+    @pytest.fixture
+    def chunker(self) -> Chunker:
+        return FixedSizeChunker(FixedSizeChunkerConfig(size=40, overlap=10))
+
+    @pytest.fixture
+    def max_chunk_size(self) -> int:
+        return 40
+
+
+class TestFakeEmbedder(EmbedderContract):
+    @pytest.fixture
+    def embedder(self) -> Embedder:
+        return FakeEmbedder(FakeEmbedderConfig(dimensions=64))
+
+
+class TestTextExtractor(ExtractorContract):
+    @pytest.fixture
+    def extractor(self) -> Extractor:
+        return TextExtractor(TextExtractorConfig())
+
+    @pytest.fixture
+    def payload(self) -> bytes:
+        return "Boro rice harvest — up 12% in Sylhet.\nSecond line.\n".encode()
+
+
+class TestFileConnector(ConnectorContract):
+    @pytest.fixture
+    def connector(self, tmp_path: Path) -> Connector:
+        (tmp_path / "nested").mkdir()
+        (tmp_path / "a.txt").write_text("first file", encoding="utf-8")
+        (tmp_path / "nested" / "b.txt").write_text("second file", encoding="utf-8")
+        return FileConnector(FileConnectorConfig(path=tmp_path))

@@ -130,4 +130,45 @@ environment, or else from `.env` (read with pydantic-settings). A missing variab
 2. Register it in `config.py`, for example `SINKS.register("pgvector", PgVectorConfig, PgVectorSink)`.
 3. Use it in YAML by its `type:` name.
 
-Ticket 02 adds a contract test suite per Protocol that every implementation must pass.
+4. Prove it with the stage's **contract suite** (below).
+
+### Contract suites (`libai.testing`)
+
+Every Protocol has a contract: a pytest class of checks that any implementation must pass,
+so a consistent interface is enforced rather than hoped for. To run one, subclass it in your
+tests and override the fixture that builds the component under test:
+
+```python
+import pytest
+from libai.core import Sink
+from libai.testing import SinkContract
+
+
+class TestPgVectorSink(SinkContract):
+    @pytest.fixture
+    def sink(self, dimensions: int) -> Sink:
+        return PgVectorSink(PgVectorConfig(dsn=..., dimensions=dimensions))
+```
+
+`pytest tests/test_my_sink.py` then runs every check against it. The contract classes do not
+start with `Test`, so pytest collects them only through a subclass. Fixtures return the
+component **unopened**; each check opens it with `async with` if it is an async context
+manager (as the Pipeline does) and closes it afterwards. Checks run their async body with
+`asyncio.run`, so the suites need pytest (`pip install libai[testing]`) and no async plugin.
+
+| Contract | Override | What it checks |
+|---|---|---|
+| `ConnectorContract` | `connector` (a Source with at least one Record) | Records have non-empty, unique keys; Fingerprints are stable across two fetches; every Record loads as bytes; it closes after a partial fetch and opens again cleanly |
+| `ExtractorContract` | `extractor`, `payload` (sample bytes); optionally `record` | some text comes out; the same payload gives the same Content Hash; section offsets span exactly their text; sections are in order without overlap |
+| `ChunkerContract` | `chunker`, `max_chunk_size`; optionally `record`, `content` | every Chunk carries its Record's key and ordinals 0..n-1; each Chunk's Position lies in one section whose text at those offsets is the Chunk's text; no empty Chunks; no Chunk over `max_chunk_size`; blank Content gives none |
+| `EmbedderContract` | `embedder`; optionally `tolerance` | vectors have `identity.dimensions`; a batch gives one vector per text, in order; an empty batch gives none |
+| `SinkContract` | `sink`; optionally `dimensions` | replacing a Record twice leaves one copy of its Chunks; replacing with fewer (or no) Chunks removes the rest; other Records are untouched; if `Searchable`, search returns at most `k` hits, best first |
+| `StateStoreContract` | `state_store` | put then get round-trips; an unknown Record has no state; a later put wins; the same source id in two Sources stays apart |
+
+`SinkContract` reads back what a Sink holds through `Searchable.search`. A Sink that cannot
+search (a graph Sink, say) overrides `stored_chunks()` instead, and the search checks are
+skipped for it.
+
+The built-in implementations run their suites in `tests/test_component_contracts.py`.
+`tests/test_contracts_catch_violations.py` shows each check can fail: it calls the check
+directly with a small implementation that breaks exactly that rule.
