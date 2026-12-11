@@ -13,6 +13,7 @@ from libai.embedders.fake import FakeEmbedder, FakeEmbedderConfig
 from libai.extractors.text import TextExtractor, TextExtractorConfig
 from libai.sinks.memory import MemorySink, MemorySinkConfig
 from libai.state.memory import MemoryStateStore, MemoryStateStoreConfig
+from libai.state.sqlite import SqliteStateStore, SqliteStateStoreConfig
 from libai.testing import (
     ChunkerContract,
     ConnectorContract,
@@ -27,6 +28,12 @@ class TestMemoryStateStore(StateStoreContract):
     @pytest.fixture
     def state_store(self) -> StateStore:
         return MemoryStateStore(MemoryStateStoreConfig())
+
+
+class TestSqliteStateStore(StateStoreContract):
+    @pytest.fixture
+    def state_store(self, tmp_path: Path) -> StateStore:
+        return SqliteStateStore(SqliteStateStoreConfig(path=tmp_path / "state.db"))
 
 
 class TestMemorySink(SinkContract):

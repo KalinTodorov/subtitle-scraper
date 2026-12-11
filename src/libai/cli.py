@@ -42,7 +42,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "ingest":
         summary = pipeline.run_sync()
-        print(f"Ingested {summary.records} records into {summary.chunks} chunks.")
+        ingested = summary.records - summary.skipped
+        print(
+            f"{summary.records} records: {ingested} ingested, {summary.skipped} skipped"
+            f" (unchanged), {summary.chunks} chunks written."
+        )
         return 0
 
     hits = pipeline.search_sync(args.query, k=args.k)

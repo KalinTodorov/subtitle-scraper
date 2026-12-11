@@ -18,4 +18,5 @@ sinks:
   - type: memory
     path: .libai/index.json   # snapshot so `search` can see what `ingest` wrote
 state:
-  type: memory
+  type: sqlite                # remembers what was ingested, so unchanged files are skipped
+  path: .libai/state.db

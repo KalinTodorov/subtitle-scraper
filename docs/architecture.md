@@ -32,7 +32,10 @@ Terms in **bold** are defined in [GLOSSARY.md](../GLOSSARY.md). Decisions are re
 ```
 
 An **Ingestion Run** (`Pipeline.run()`) takes every **Record** of every **Source** through
-these stages one at a time. `Pipeline.search()` embeds a query and asks the first
+these stages one at a time. Before loading a Record's payload it asks the StateStore what it
+remembers: a Record that is done and whose **Fingerprint** has not changed is skipped, so it
+is neither downloaded nor extracted. A Record without a Fingerprint is always processed. The
+run's `RunSummary` counts the Records seen, how many were skipped, and the Chunks written. `Pipeline.search()` embeds a query and asks the first
 `Searchable` **Sink** for the nearest **Chunks**.
 
 ## Packages and the dependency rule
@@ -66,7 +69,7 @@ an earlier stage produced.
 | Model | Role |
 |---|---|
 | `RecordKey` | `source` + `source_id`: identifies a Record across runs. |
-| `Record` | One item from a Source: key, `content_ref`, MIME type, optional **Fingerprint**, the Source's own metadata, provenance. Its payload is **lazy**: the Record only points at it, and `Connector.load()` fetches the bytes when the Pipeline needs them. This lets a later ticket skip an unchanged Record before downloading anything. |
+| `Record` | One item from a Source: key, `content_ref`, MIME type, optional **Fingerprint**, the Source's own metadata, provenance. Its payload is **lazy**: the Record only points at it, and `Connector.load()` fetches the bytes when the Pipeline needs them. This lets the Pipeline skip an unchanged Record before downloading anything. |
 | `Content` / `Section` / `Position` | Extraction output: ordered sections, each with a **Position** (character offsets, page or row). `Content.content_hash()` gives the **Content Hash**. |
 | `Chunk` | A retrieval-sized piece of text, with its `RecordKey`, ordinal and Position, so every search hit traces back to where it came from. |
 | `EmbeddedChunk`, `SearchHit`, `EmbedderIdentity`, `RecordState` | Vectors on their way to Sinks, search results, what produced a vector (ADR 0003), and what the StateStore remembers (ADR 0004). |
@@ -79,13 +82,13 @@ Pipeline offers `run_sync()` and `search_sync()` for callers without an event lo
 
 | Protocol | Role | Skeleton implementation |
 |---|---|---|
-| `Connector` | `fetch()` yields Records from a Source; `load(record)` returns its payload bytes. | `FileConnector`: one Record per file, source id = relative path |
+| `Connector` | `fetch()` yields Records from a Source; `load(record)` returns its payload bytes. | `FileConnector`: one Record per file, source id = relative path, Fingerprint = modification time + size |
 | `Extractor` | `extract(record, payload)` → Content. | `TextExtractor`: one section spanning the decoded text |
 | `Chunker` | `chunk(record, content)` → Chunks. | `FixedSizeChunker`: character windows with overlap |
 | `Embedder` | `identity`, `embed_documents(texts)`, `embed_query(text)`. | `FakeEmbedder`: hashed bag-of-words, deterministic |
 | `Sink` | `replace(key, chunks)`: idempotent "replace everything for this Record". | `MemorySink` |
 | `Searchable` | `search(vector, k)`: a Sink that can answer vector queries. | `MemorySink` |
-| `StateStore` | `get(key)` / `put(state)`. | `MemoryStateStore` |
+| `StateStore` | `get(key)` / `put(state)`. | `MemoryStateStore`; `SqliteStateStore` keeps state in a file between runs |
 
 ### BaseComponent (`core/base.py`)
 
@@ -98,7 +101,7 @@ Components that hold resources (files, connections, clients) are async context m
 `Pipeline.__aenter__` enters every component that is one, using an `AsyncExitStack`, and
 `__aexit__` closes them in reverse order, even if the run failed. `run()` and `search()` open
 the Pipeline themselves when the caller has not. `MemorySink` uses this to load its JSON
-snapshot on open and write it on close.
+snapshot on open and write it on close, and `SqliteStateStore` to open its database.
 
 ### Configuration: the composition root (`config.py`)
 
@@ -111,8 +114,12 @@ extractor: {type: text}
 chunker: {type: fixed, size: 500, overlap: 50}
 embedder: {type: fake}
 sinks: [{type: memory, path: .libai/index.json}]
-state: {type: memory}
+state: {type: sqlite, path: .libai/state.db}
 ```
+
+The StateStore and the Sinks must persist together. If the state survives a run but the
+index does not (a `memory` Sink with no `path`, say), the next run skips Records the index
+no longer holds.
 
 `build_pipeline()` looks up each `type` in that stage's `Registry`, validates the rest of the
 section against the component's typed config model (unknown keys are errors), and passes the

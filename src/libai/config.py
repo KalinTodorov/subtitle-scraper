@@ -37,6 +37,7 @@ from libai.extractors.text import TextExtractor, TextExtractorConfig
 from libai.pipeline import Pipeline
 from libai.sinks.memory import MemorySink, MemorySinkConfig
 from libai.state.memory import MemoryStateStore, MemoryStateStoreConfig
+from libai.state.sqlite import SqliteStateStore, SqliteStateStoreConfig
 
 
 class ConfigError(ValueError):
@@ -93,6 +94,7 @@ CHUNKERS.register("fixed", FixedSizeChunkerConfig, FixedSizeChunker)
 EMBEDDERS.register("fake", FakeEmbedderConfig, FakeEmbedder)
 SINKS.register("memory", MemorySinkConfig, MemorySink)
 STATE_STORES.register("memory", MemoryStateStoreConfig, MemoryStateStore)
+STATE_STORES.register("sqlite", SqliteStateStoreConfig, SqliteStateStore)
 
 
 # -- the config file ----------------------------------------------------------

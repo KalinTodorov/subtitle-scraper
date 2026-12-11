@@ -20,13 +20,19 @@ class FileConnectorConfig(ComponentConfig):
 
 
 class FileConnector(BaseComponent[FileConnectorConfig]):
-    """Yields one Record per matching file; the source id is its relative path."""
+    """Yields one Record per matching file; the source id is its relative path.
+
+    The Fingerprint is the file's modification time (in nanoseconds) and size.
+    Both come from one `stat` call, so an unchanged file is skipped without
+    being read.
+    """
 
     async def fetch(self) -> AsyncIterator[Record]:
         root = self.config.path
         if not root.is_dir():
             raise FileNotFoundError(f"Source folder does not exist: {root}")
         for path in sorted(p for p in root.glob(self.config.pattern) if p.is_file()):
+            stat = path.stat()
             yield Record(
                 key=RecordKey(
                     source=self.config.name,
@@ -34,7 +40,8 @@ class FileConnector(BaseComponent[FileConnectorConfig]):
                 ),
                 content_ref=path.resolve().as_uri(),
                 mime_type=mimetypes.guess_type(path.name)[0] or "application/octet-stream",
-                metadata={"path": str(path), "size": path.stat().st_size},
+                fingerprint=f"{stat.st_mtime_ns}-{stat.st_size}",
+                metadata={"path": str(path), "size": stat.st_size},
                 provenance=Provenance(fetched_at=datetime.now(UTC), fetched_by="files"),
             )
 

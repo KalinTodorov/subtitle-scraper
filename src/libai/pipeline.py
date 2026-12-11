@@ -35,8 +35,9 @@ class RunSummary(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    records: int
-    chunks: int
+    records: int  # every Record the Sources yielded, skipped ones included
+    skipped: int  # Records left alone because their Fingerprint had not changed
+    chunks: int  # Chunks written to the Sinks
 
 
 class Pipeline:
@@ -119,13 +120,31 @@ class Pipeline:
 
     async def run(self) -> RunSummary:
         """Run every Record of every Source through every stage."""
-        records = chunks = 0
+        records = skipped = chunks = 0
         async with self._opened():
             for connector in self.connectors:
                 async for record in connector.fetch():
-                    chunks += await self._ingest(connector, record)
                     records += 1
-        return RunSummary(records=records, chunks=chunks)
+                    if await self._unchanged(record):
+                        skipped += 1
+                    else:
+                        chunks += await self._ingest(connector, record)
+        return RunSummary(records=records, skipped=skipped, chunks=chunks)
+
+    async def _unchanged(self, record: Record) -> bool:
+        """True if the StateStore holds this Record, done, with the same Fingerprint.
+
+        Checked before the payload is loaded, so skipping costs no download.
+        A Record without a Fingerprint is never skipped.
+        """
+        if record.fingerprint is None:
+            return False
+        state = await self.state.get(record.key)
+        return (
+            state is not None
+            and state.status is RecordStatus.DONE
+            and state.fingerprint == record.fingerprint
+        )
 
     async def _ingest(self, connector: Connector, record: Record) -> int:
         payload = await connector.load(record)

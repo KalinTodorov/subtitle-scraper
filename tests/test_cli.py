@@ -53,3 +53,17 @@ def test_bad_config_exits_with_an_error_message(
 
     assert main(["ingest", "--config", str(missing)]) == 2
     assert "nope.yaml" in capsys.readouterr().err
+
+
+def test_second_ingest_reports_unchanged_records_as_skipped(
+    config_file: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    state = (tmp_path / "state" / "libai.db").as_posix()
+    with config_file.open("a", encoding="utf-8") as config:
+        config.write(f"state:\n  type: sqlite\n  path: {state}\n")
+
+    assert main(["ingest", "--config", str(config_file)]) == 0
+    assert "0 skipped" in capsys.readouterr().out
+
+    assert main(["ingest", "--config", str(config_file)]) == 0
+    assert "3 records: 0 ingested, 3 skipped (unchanged)" in capsys.readouterr().out
