@@ -27,8 +27,6 @@ class FixedSizeChunker(BaseComponent[FixedSizeChunkerConfig]):
     `record_text[position.start:position.end]`. Whitespace-only windows are dropped.
     """
 
-    config_model = FixedSizeChunkerConfig
-
     async def chunk(self, record: Record, content: Content) -> Sequence[Chunk]:
         size, step = self.config.size, self.config.size - self.config.overlap
         chunks: list[Chunk] = []

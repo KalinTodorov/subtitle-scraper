@@ -25,8 +25,6 @@ class FakeEmbedderConfig(ComponentConfig):
 
 
 class FakeEmbedder(BaseComponent[FakeEmbedderConfig]):
-    config_model = FakeEmbedderConfig
-
     @property
     def identity(self) -> EmbedderIdentity:
         return EmbedderIdentity(

@@ -7,6 +7,8 @@ import mimetypes
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import urlparse
+from urllib.request import url2pathname
 
 from libai.core import BaseComponent, ComponentConfig, Provenance, Record, RecordKey
 
@@ -19,8 +21,6 @@ class FileConnectorConfig(ComponentConfig):
 
 class FileConnector(BaseComponent[FileConnectorConfig]):
     """Yields one Record per matching file; the source id is its relative path."""
-
-    config_model = FileConnectorConfig
 
     async def fetch(self) -> AsyncIterator[Record]:
         root = self.config.path
@@ -39,5 +39,8 @@ class FileConnector(BaseComponent[FileConnectorConfig]):
             )
 
     async def load(self, record: Record) -> bytes:
-        path = self.config.path / record.key.source_id
+        parsed = urlparse(record.content_ref)
+        if parsed.scheme != "file":
+            raise ValueError(f"Not a file:// reference: {record.content_ref}")
+        path = Path(url2pathname(parsed.path))
         return await asyncio.to_thread(path.read_bytes)

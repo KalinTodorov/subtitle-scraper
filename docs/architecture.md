@@ -18,7 +18,7 @@ Terms in **bold** are defined in [GLOSSARY.md](../GLOSSARY.md). Decisions are re
                                                                       ┌──────────┐  vectors
                                                                       │ Embedder │─────┐
                                                                       └──────────┘     ▼
-                                                     every Sink: replace(record, chunks)
+                                                     every Sink: replace(key, chunks)  
                                                      ┌──────┐ ┌──────┐
                                                      │ Sink │ │ Sink │ …
                                                      └──────┘ └──────┘
@@ -89,9 +89,8 @@ Pipeline offers `run_sync()` and `search_sync()` for callers without an event lo
 
 ### BaseComponent (`core/base.py`)
 
-Optional. It stores a typed config (`self.config`), declares which config model the factory
-should validate against (`config_model`), and turns `open()` / `close()` hooks into an async
-context manager.
+Optional. It stores a typed config (`self.config`) and turns `open()` / `close()` hooks into
+an async context manager.
 
 ### Resource lifecycle
 
@@ -126,9 +125,10 @@ environment, or else from `.env` (read with pydantic-settings). A missing variab
 
 ## Adding a component
 
-1. Write a class with the methods of the stage's Protocol. Optionally inherit
-   `BaseComponent[YourConfig]` and set `config_model = YourConfig`.
-2. Register it in `config.py`, for example `SINKS.register("pgvector", PgVectorConfig, PgVectorSink)`.
+1. Write a typed config model (subclass `ComponentConfig`) and a class with the methods of
+   the stage's Protocol whose constructor takes that config. Optionally inherit
+   `BaseComponent[YourConfig]`.
+2. Register both in `config.py`, for example `SINKS.register("pgvector", PgVectorConfig, PgVectorSink)`.
 3. Use it in YAML by its `type:` name.
 
 4. Prove it with the stage's **contract suite** (below).

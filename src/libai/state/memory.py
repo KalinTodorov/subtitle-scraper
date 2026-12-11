@@ -10,8 +10,6 @@ class MemoryStateStoreConfig(ComponentConfig):
 
 
 class MemoryStateStore(BaseComponent[MemoryStateStoreConfig]):
-    config_model = MemoryStateStoreConfig
-
     def __init__(self, config: MemoryStateStoreConfig) -> None:
         super().__init__(config)
         self._states: dict[RecordKey, RecordState] = {}

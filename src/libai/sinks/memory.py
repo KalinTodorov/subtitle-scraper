@@ -24,8 +24,6 @@ class MemorySinkConfig(ComponentConfig):
 
 
 class MemorySink(BaseComponent[MemorySinkConfig]):
-    config_model = MemorySinkConfig
-
     def __init__(self, config: MemorySinkConfig) -> None:
         super().__init__(config)
         self._chunks: dict[str, list[EmbeddedChunk]] = {}
