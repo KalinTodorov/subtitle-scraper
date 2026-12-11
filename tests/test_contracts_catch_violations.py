@@ -17,6 +17,7 @@ from libai.core import (
     Content,
     EmbeddedChunk,
     EmbedderIdentity,
+    PipelineEvent,
     Position,
     Provenance,
     Record,
@@ -51,6 +52,15 @@ class ForgetfulStateStore:
     async def delete(self, key: RecordKey) -> None:
         pass
 
+    async def add_event(self, event: PipelineEvent) -> None:
+        pass
+
+    async def runs(self) -> Sequence[str]:
+        return []
+
+    async def events(self, run_id: str) -> Sequence[PipelineEvent]:
+        return []
+
 
 def test_state_store_contract_catches_a_store_that_forgets() -> None:
     with pytest.raises(AssertionError):
@@ -62,6 +72,7 @@ class DictStateStore:
 
     def __init__(self) -> None:
         self._states: dict[RecordKey, RecordState] = {}
+        self._events: list[PipelineEvent] = []
 
     async def get(self, key: RecordKey) -> RecordState | None:
         return self._states.get(key)
@@ -75,12 +86,23 @@ class DictStateStore:
     async def delete(self, key: RecordKey) -> None:
         self._states.pop(key, None)
 
+    async def add_event(self, event: PipelineEvent) -> None:
+        self._events.append(event)
+
+    async def runs(self) -> Sequence[str]:
+        return list(dict.fromkeys(event.run_id for event in self._events))
+
+    async def events(self, run_id: str) -> Sequence[PipelineEvent]:
+        return [event for event in self._events if event.run_id == run_id]
+
 
 def test_state_store_contract_accepts_the_well_behaved_fake() -> None:
     contract = StateStoreContract()
     contract.test_put_state_can_be_read_back(DictStateStore())
     contract.test_keys_lists_every_record_of_one_source(DictStateStore())
     contract.test_deleted_record_is_gone(DictStateStore())
+    contract.test_events_are_read_back_per_run_in_order(DictStateStore())
+    contract.test_runs_are_listed_oldest_first(DictStateStore())
 
 
 class FirstWriteWinsStateStore(DictStateStore):
@@ -150,6 +172,30 @@ class InventiveStateStore(ForgetfulStateStore):
 def test_state_store_contract_catches_a_store_that_invents_state() -> None:
     with pytest.raises(AssertionError):
         StateStoreContract().test_unknown_record_has_no_state(InventiveStateStore())
+
+
+class NewestFirstStateStore(DictStateStore):
+    """Hands a run's events back newest first."""
+
+    async def events(self, run_id: str) -> Sequence[PipelineEvent]:
+        return list(reversed(await super().events(run_id)))
+
+
+def test_state_store_contract_catches_events_out_of_order() -> None:
+    with pytest.raises(AssertionError):
+        StateStoreContract().test_events_are_read_back_per_run_in_order(NewestFirstStateStore())
+
+
+class SortedRunsStateStore(DictStateStore):
+    """Lists runs by id rather than by when they started."""
+
+    async def runs(self) -> Sequence[str]:
+        return sorted(await super().runs())
+
+
+def test_state_store_contract_catches_runs_listed_out_of_order() -> None:
+    with pytest.raises(AssertionError):
+        StateStoreContract().test_runs_are_listed_oldest_first(SortedRunsStateStore())
 
 
 class AppendingSink:

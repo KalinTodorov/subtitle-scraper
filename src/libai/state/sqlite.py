@@ -13,7 +13,15 @@ import sqlite3
 from collections.abc import Sequence
 from pathlib import Path
 
-from libai.core import BaseComponent, ComponentConfig, RecordKey, RecordState, RecordStatus
+from libai.core import (
+    EVENT_ADAPTER,
+    BaseComponent,
+    ComponentConfig,
+    PipelineEvent,
+    RecordKey,
+    RecordState,
+    RecordStatus,
+)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS record_state (
@@ -23,7 +31,13 @@ CREATE TABLE IF NOT EXISTS record_state (
     content_hash TEXT NOT NULL,
     status       TEXT NOT NULL,
     PRIMARY KEY (source, source_id)
-)
+);
+CREATE TABLE IF NOT EXISTS run_event (
+    seq    INTEGER PRIMARY KEY AUTOINCREMENT,  -- the order events were added in
+    run_id TEXT NOT NULL,
+    event  TEXT NOT NULL  -- the event as JSON
+);
+CREATE INDEX IF NOT EXISTS run_event_by_run ON run_event (run_id, seq);
 """
 
 _UPSERT = """
@@ -38,6 +52,12 @@ ON CONFLICT (source, source_id) DO UPDATE SET
 _KEYS = "SELECT source_id FROM record_state WHERE source = ?"
 
 _DELETE = "DELETE FROM record_state WHERE source = ? AND source_id = ?"
+
+_ADD_EVENT = "INSERT INTO run_event (run_id, event) VALUES (?, ?)"
+
+_RUNS = "SELECT run_id FROM run_event GROUP BY run_id ORDER BY MIN(seq)"
+
+_EVENTS = "SELECT event FROM run_event WHERE run_id = ? ORDER BY seq"
 
 _SELECT = """
 SELECT fingerprint, content_hash, status FROM record_state
@@ -65,7 +85,7 @@ class SqliteStateStore(BaseComponent[SqliteStateStoreConfig]):
             self.config.path, isolation_level=None, check_same_thread=False
         )
         try:
-            connection.execute(_SCHEMA)
+            connection.executescript(_SCHEMA)
         except BaseException:
             connection.close()
             raise
@@ -115,6 +135,26 @@ class SqliteStateStore(BaseComponent[SqliteStateStoreConfig]):
         connection = self._require_connection()
         async with self._lock:
             await asyncio.to_thread(connection.execute, _DELETE, (key.source, key.source_id))
+
+    async def add_event(self, event: PipelineEvent) -> None:
+        connection = self._require_connection()
+        values = (event.run_id, event.model_dump_json())
+        async with self._lock:
+            await asyncio.to_thread(connection.execute, _ADD_EVENT, values)
+
+    async def runs(self) -> Sequence[str]:
+        connection = self._require_connection()
+        async with self._lock:
+            rows = await asyncio.to_thread(lambda: connection.execute(_RUNS).fetchall())
+        return [run_id for (run_id,) in rows]
+
+    async def events(self, run_id: str) -> Sequence[PipelineEvent]:
+        connection = self._require_connection()
+        async with self._lock:
+            rows = await asyncio.to_thread(
+                lambda: connection.execute(_EVENTS, (run_id,)).fetchall()
+            )
+        return [EVENT_ADAPTER.validate_json(event) for (event,) in rows]
 
     def _require_connection(self) -> sqlite3.Connection:
         if self._connection is None:

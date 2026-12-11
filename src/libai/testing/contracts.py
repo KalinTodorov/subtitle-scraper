@@ -30,20 +30,29 @@ import pytest
 from libai.core import (
     Chunk,
     Chunker,
+    ChunksIndexed,
     Connector,
     Content,
     EmbeddedChunk,
     Embedder,
     Extractor,
+    PipelineEvent,
     Position,
     Provenance,
     Record,
+    RecordFailed,
     RecordKey,
+    RecordRemoved,
+    RecordSkipped,
     RecordState,
     RecordStatus,
+    RunFinished,
+    RunStarted,
     Searchable,
     Section,
     Sink,
+    SkipReason,
+    Stage,
     StateStore,
 )
 
@@ -568,3 +577,41 @@ class StateStoreContract:
                 assert await store.get(second) == _state(second, content_hash="b")
 
         run(check())
+
+    def test_events_are_read_back_per_run_in_order(self, state_store: StateStore) -> None:
+        async def check() -> None:
+            async with opened(state_store) as store:
+                first, second = _run_events("run-a"), _run_events("run-b")
+                for pair in zip(first, second, strict=True):  # two runs, interleaved
+                    for event in pair:
+                        await store.add_event(event)
+                assert list(await store.events("run-a")) == first
+                assert list(await store.events("run-b")) == second
+                assert list(await store.events("no-such-run")) == []
+
+        run(check())
+
+    def test_runs_are_listed_oldest_first(self, state_store: StateStore) -> None:
+        async def check() -> None:
+            async with opened(state_store) as store:
+                assert list(await store.runs()) == []
+                for run_id in ("run-b", "run-a", "run-c"):  # not in alphabetical order
+                    await store.add_event(RunStarted(run_id=run_id))
+                await store.add_event(RunFinished(run_id="run-b"))
+                assert list(await store.runs()) == ["run-b", "run-a", "run-c"]
+
+        run(check())
+
+
+def _run_events(run_id: str) -> list[PipelineEvent]:
+    """One of every event type, with every field set, as one run would emit them."""
+    key = make_record(f"{run_id}-record").key
+    at = datetime(2026, 1, 1, 12, 30, 15, 123456, tzinfo=UTC)
+    return [
+        RunStarted(run_id=run_id, at=at),
+        RecordSkipped(run_id=run_id, at=at, key=key, reason=SkipReason.SAME_CONTENT),
+        ChunksIndexed(run_id=run_id, at=at, key=key, chunks=3),
+        RecordFailed(run_id=run_id, at=at, key=key, stage=Stage.SINK, reason="down", removing=True),
+        RecordRemoved(run_id=run_id, at=at, key=key),
+        RunFinished(run_id=run_id, at=at, aborted="SinkError: down"),
+    ]

@@ -7,55 +7,48 @@ concrete component; the factory in `libai.config` decides which ones it gets.
 from __future__ import annotations
 
 import asyncio
-from collections import Counter
-from collections.abc import AsyncIterator, Sequence
-from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
-from enum import Enum, auto
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Sequence
+from contextlib import (
+    AbstractAsyncContextManager,
+    AsyncExitStack,
+    aclosing,
+    asynccontextmanager,
+)
+from dataclasses import dataclass
 from types import TracebackType
 from typing import Self
-
-from pydantic import BaseModel, ConfigDict
+from uuid import uuid4
 
 from libai.core import (
+    STAGE_ERRORS,
     Chunker,
+    ChunksIndexed,
     Connector,
+    ConnectorError,
     EmbeddedChunk,
     Embedder,
+    EmbeddingError,
     Extractor,
+    Observer,
+    PipelineEvent,
     Record,
+    RecordFailed,
     RecordKey,
+    RecordRemoved,
+    RecordSkipped,
     RecordState,
     RecordStatus,
+    RunFinished,
+    RunStarted,
     Searchable,
     SearchHit,
     Sink,
+    SkipReason,
+    Stage,
+    StageError,
     StateStore,
 )
-
-
-class _Outcome(Enum):
-    """What an Ingestion Run did with one Record."""
-
-    SKIPPED = auto()  # same Fingerprint: not even loaded
-    SAME_CONTENT = auto()  # loaded and extracted, but the Content Hash matched
-    INGESTED = auto()  # chunked, embedded and replaced in every Sink
-
-
-class RunSummary(BaseModel):
-    """What one Ingestion Run did."""
-
-    model_config = ConfigDict(frozen=True)
-
-    records: int  # every Record the Sources yielded, skipped ones included
-    skipped: int  # Records left alone because their Fingerprint had not changed
-    same_content: int  # Fingerprint changed but Content Hash did not: not re-chunked or embedded
-    removed: int  # Records gone from their Source, so taken out of every Sink
-    chunks: int  # Chunks written to the Sinks
-
-    @property
-    def ingested(self) -> int:
-        """Records taken through every stage this run."""
-        return self.records - self.skipped - self.same_content
+from libai.report import RunReport
 
 
 class Pipeline:
@@ -140,38 +133,50 @@ class Pipeline:
 
     # -- ingestion ---------------------------------------------------------
 
-    async def run(self) -> RunSummary:
-        """Bring every Sink in line with every Source.
+    async def run(
+        self, *, observers: Sequence[Observer] = (), fail_fast: bool = False
+    ) -> RunReport:
+        """Bring every Sink in line with every Source; return what the run did.
 
         Each Record goes through every stage it needs (see `_process`). Once a
         Source's fetch has finished, its Records that the StateStore knows but
         the fetch no longer yielded are removed (see `_remove_vanished`).
-        """
-        outcomes: Counter[_Outcome] = Counter()
-        chunks = removed = 0
-        async with self._opened():
-            for connector in self.connectors:
-                seen: set[RecordKey] = set()
-                async for record in connector.fetch():
-                    if record.key.source != connector.source:
-                        raise ValueError(
-                            f"{record.key} does not belong to Source {connector.source!r}"
-                        )
-                    seen.add(record.key)
-                    outcome, written = await self._process(connector, record)
-                    outcomes[outcome] += 1
-                    chunks += written
-                removed += await self._remove_vanished(connector.source, seen)
-        return RunSummary(
-            records=outcomes.total(),
-            skipped=outcomes[_Outcome.SKIPPED],
-            same_content=outcomes[_Outcome.SAME_CONTENT],
-            removed=removed,
-            chunks=chunks,
-        )
 
-    async def _process(self, connector: Connector, record: Record) -> tuple[_Outcome, int]:
-        """Take one Record as far as it needs to go; return what happened and Chunks written.
+        Every step is sent as an event to `observers`, in order. A Record that
+        fails in a stage becomes a Failed Record (a `RecordFailed` event) and
+        the run goes on, unless `fail_fast` is set: then the run stops and
+        raises the StageError. A fetch that fails stops the run too, with a
+        ConnectorError, because the Source's Records are unknown.
+        """
+        report = RunReport()
+        # The StateStore keeps each event before any observer hears of it.
+        recipients: tuple[Observer, ...] = (_KeepEvents(self.state), report, *observers)
+        run = _Run(run_id=uuid4().hex, observers=recipients, fail_fast=fail_fast)
+        async with self._opened():
+            await run.emit(RunStarted(run_id=run.run_id))
+            try:
+                for connector in self.connectors:
+                    seen: set[RecordKey] = set()
+                    async with aclosing(_fetch(connector)) as records:
+                        async for record in records:
+                            if record.key.source != connector.source:
+                                raise ValueError(
+                                    f"{record.key} does not belong to Source {connector.source!r}"
+                                )
+                            seen.add(record.key)
+                            try:
+                                await self._process(connector, record, run)
+                            except StageError as error:
+                                await run.fail(record.key, error)
+                    await self._remove_vanished(connector.source, seen, run)
+            except Exception as exc:
+                await run.emit(RunFinished(run_id=run.run_id, aborted=_describe(exc)))
+                raise
+            await run.emit(RunFinished(run_id=run.run_id))
+        return report
+
+    async def _process(self, connector: Connector, record: Record, run: _Run) -> None:
+        """Take one Record as far as it needs to go, and say how far it went.
 
         A Record that is done with the same Fingerprint is skipped before its
         payload is loaded, so skipping costs no download. A Record without a
@@ -181,6 +186,9 @@ class Pipeline:
 
         Only a done Record is trusted: a pending one may sit in some Sinks and
         not others, so it is written again whatever its hashes say.
+
+        A failing component raises the StageError for its stage. A failing
+        StateStore is not a stage: its error stops the run.
         """
         known = await self.state.get(record.key)
         if known is not None and known.status is not RecordStatus.DONE:
@@ -191,21 +199,32 @@ class Pipeline:
             and known.fingerprint == record.fingerprint
         )
         if fingerprint_unchanged:
-            return _Outcome.SKIPPED, 0
+            await run.emit(
+                RecordSkipped(run_id=run.run_id, key=record.key, reason=SkipReason.FINGERPRINT)
+            )
+            return
 
-        payload = await connector.load(record)
-        content = await self.extractor.extract(record, payload)
+        payload = await _in_stage(Stage.CONNECTOR, connector.load(record))
+        content = await _in_stage(Stage.EXTRACTION, self.extractor.extract(record, payload))
         content_hash = content.content_hash()
         if known is not None and known.content_hash == content_hash:
             await self.state.put(known.model_copy(update={"fingerprint": record.fingerprint}))
-            return _Outcome.SAME_CONTENT, 0
+            await run.emit(
+                RecordSkipped(run_id=run.run_id, key=record.key, reason=SkipReason.SAME_CONTENT)
+            )
+            return
 
-        chunks = await self.chunker.chunk(record, content)
-        vectors = await self.embedder.embed_documents([chunk.text for chunk in chunks])
-        embedded = [
-            EmbeddedChunk(chunk=chunk, vector=tuple(vector))
-            for chunk, vector in zip(chunks, vectors, strict=True)
-        ]
+        chunks = await _in_stage(Stage.CHUNKING, self.chunker.chunk(record, content))
+        vectors = await _in_stage(
+            Stage.EMBEDDING, self.embedder.embed_documents([chunk.text for chunk in chunks])
+        )
+        try:
+            embedded = [
+                EmbeddedChunk(chunk=chunk, vector=tuple(vector))
+                for chunk, vector in zip(chunks, vectors, strict=True)
+            ]
+        except ValueError as exc:  # one vector per Chunk is the Embedder's promise
+            raise EmbeddingError(f"{len(vectors)} vectors for {len(chunks)} Chunks") from exc
         state = RecordState(
             key=record.key,
             fingerprint=record.fingerprint,
@@ -216,12 +235,12 @@ class Pipeline:
         # trusts the old Content Hash nor loses track of a Record to remove.
         await self.state.put(state)
         for sink in self.sinks:
-            await sink.replace(record.key, embedded)
+            await _in_stage(Stage.SINK, sink.replace(record.key, embedded))
         # Only after every Sink accepted the Record is it done (ADR 0004).
         await self.state.put(state.model_copy(update={"status": RecordStatus.DONE}))
-        return _Outcome.INGESTED, len(embedded)
+        await run.emit(ChunksIndexed(run_id=run.run_id, key=record.key, chunks=len(embedded)))
 
-    async def _remove_vanished(self, source: str, seen: set[RecordKey]) -> int:
+    async def _remove_vanished(self, source: str, seen: set[RecordKey], run: _Run) -> None:
         """Remove the Records of `source` that its completed fetch did not yield.
 
         Called only after a fetch ran to the end: a fetch that fails raises
@@ -229,15 +248,29 @@ class Pipeline:
         Each Record leaves every Sink first and the StateStore last, so if a
         Sink fails, the StateStore still knows it and the next run retries.
         """
-        removed = 0
         for key in await self.state.keys(source):
             if key in seen:
                 continue
-            for sink in self.sinks:
-                await sink.replace(key, [])
+            try:
+                for sink in self.sinks:
+                    await _in_stage(Stage.SINK, sink.replace(key, []))
+            except StageError as error:
+                await run.fail(key, error, removing=True)
+                continue
             await self.state.delete(key)
-            removed += 1
-        return removed
+            await run.emit(RecordRemoved(run_id=run.run_id, key=key))
+
+    async def runs(self) -> Sequence[RunReport]:
+        """A report for every Ingestion Run the StateStore kept, oldest first.
+
+        A run whose process died has no RunFinished event: its report says
+        `finished` is False.
+        """
+        async with self._opened():
+            return [
+                RunReport.from_events(await self.state.events(run_id))
+                for run_id in await self.state.runs()
+            ]
 
     # -- retrieval ---------------------------------------------------------
 
@@ -256,10 +289,91 @@ class Pipeline:
 
     # -- sync entry points (ADR 0001) ------------------------------------------
 
-    def run_sync(self) -> RunSummary:
+    def run_sync(self, *, observers: Sequence[Observer] = (), fail_fast: bool = False) -> RunReport:
         """`run()` for callers without an event loop."""
-        return asyncio.run(self.run())
+        return asyncio.run(self.run(observers=observers, fail_fast=fail_fast))
+
+    def runs_sync(self) -> Sequence[RunReport]:
+        """`runs()` for callers without an event loop."""
+        return asyncio.run(self.runs())
 
     def search_sync(self, query: str, k: int = 5) -> Sequence[SearchHit]:
         """`search()` for callers without an event loop."""
         return asyncio.run(self.search(query, k))
+
+
+# -- helpers ---------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Run:
+    """One Ingestion Run in progress: its id, who hears its events, how it fails."""
+
+    run_id: str
+    observers: tuple[Observer, ...]
+    fail_fast: bool
+
+    async def emit(self, event: PipelineEvent) -> None:
+        for observer in self.observers:
+            await observer.notify(event)
+
+    async def fail(self, key: RecordKey, error: StageError, *, removing: bool = False) -> None:
+        """Report a Failed Record; with `fail_fast`, stop the run by raising `error` again."""
+        await self.emit(
+            RecordFailed(
+                run_id=self.run_id,
+                key=key,
+                stage=error.stage,
+                reason=str(error),
+                removing=removing,
+            )
+        )
+        if self.fail_fast:
+            raise error
+
+
+@dataclass(frozen=True)
+class _KeepEvents:
+    """The observer that hands every event to the StateStore."""
+
+    state: StateStore
+
+    async def notify(self, event: PipelineEvent) -> None:
+        await self.state.add_event(event)
+
+
+async def _in_stage[T](stage: Stage, step: Awaitable[T]) -> T:
+    """Await one component call; whatever it raises becomes the StageError for `stage`."""
+    try:
+        return await step
+    except StageError:
+        raise
+    except Exception as exc:
+        raise STAGE_ERRORS[stage](_describe(exc)) from exc
+
+
+async def _fetch(connector: Connector) -> AsyncGenerator[Record]:
+    """`connector.fetch()`, with whatever it raises turned into a ConnectorError.
+
+    Stopping early (a Record failed with `fail_fast`, say) closes the
+    Connector's fetch at once if it can be closed, rather than when it is
+    garbage-collected.
+    """
+    records = connector.fetch()
+    try:
+        async for record in records:
+            yield record
+    except StageError:
+        raise
+    except Exception as exc:
+        raise ConnectorError(f"fetching from {connector.source!r}: {_describe(exc)}") from exc
+    finally:
+        if isinstance(records, AsyncGenerator):
+            await records.aclose()
+
+
+def _describe(exc: BaseException) -> str:
+    """A one-line reason: the stage for a StageError, else the exception's type."""
+    if isinstance(exc, StageError):
+        return f"{exc.stage} failed: {exc}"
+    return f"{type(exc).__name__}: {exc}"

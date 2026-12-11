@@ -10,7 +10,7 @@ import pytest
 from test_pipeline_skip import Run, files, folder_with_two_files
 
 from libai.chunkers.fixed import FixedSizeChunker, FixedSizeChunkerConfig
-from libai.core import Connector, EmbeddedChunk, Record, RecordKey
+from libai.core import Connector, ConnectorError, EmbeddedChunk, Record, RecordKey, SinkError, Stage
 from libai.embedders.fake import FakeEmbedder, FakeEmbedderConfig
 from libai.extractors.text import TextExtractor, TextExtractorConfig
 from libai.pipeline import Pipeline
@@ -109,8 +109,10 @@ async def test_a_fetch_that_fails_removes_nothing(tmp_path: Path) -> None:
     )
     await Run(files(folder), state, sink).pipeline.run()
 
-    with pytest.raises(ConnectionError):
+    with pytest.raises(ConnectorError) as raised:
         await Run(BrokenConnector(files(folder)), state, sink).pipeline.run()
+
+    assert isinstance(raised.value.__cause__, ConnectionError)
 
     assert await source_ids_in_sink(Run(files(folder), state, sink)) == {"rice.txt", "roads.txt"}
 
@@ -155,8 +157,8 @@ async def test_a_record_a_sink_failed_on_is_written_again_even_if_reverted(
 
     roads.write_text("Rural roads now reach every village.", encoding="utf-8")
     flaky.down = True
-    with pytest.raises(ConnectionError):
-        await TwoSinkRun(folder, state, flaky).pipeline.run()  # the first Sink took the edit
+    failing = await TwoSinkRun(folder, state, flaky).pipeline.run()  # the first Sink took it
+    assert [(f.key.source_id, f.stage) for f in failing.failed] == [("roads.txt", Stage.SINK)]
 
     roads.write_text(original, encoding="utf-8")
     flaky.down = False
@@ -169,8 +171,8 @@ async def test_a_record_a_sink_failed_on_is_written_again_even_if_reverted(
 async def test_a_new_record_a_sink_failed_on_is_removed_once_deleted(tmp_path: Path) -> None:
     folder, state, flaky = folder_with_two_files(tmp_path), tmp_path / "state.db", FlakySink()
     flaky.down = True
-    with pytest.raises(ConnectionError):
-        await TwoSinkRun(folder, state, flaky).pipeline.run()  # the first Sink took one file
+    with pytest.raises(SinkError):  # the first Sink takes one file, then the run stops
+        await TwoSinkRun(folder, state, flaky).pipeline.run(fail_fast=True)
     for path in folder.iterdir():
         path.unlink()
 

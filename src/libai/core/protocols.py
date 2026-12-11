@@ -14,6 +14,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Sequence
 from typing import Protocol, runtime_checkable
 
+from libai.core.events import PipelineEvent
 from libai.core.models import (
     Chunk,
     Content,
@@ -99,3 +100,25 @@ class StateStore(Protocol):
     async def delete(self, key: RecordKey) -> None:
         """Forget this Record. Deleting a Record with no state does nothing."""
         ...
+
+    async def add_event(self, event: PipelineEvent) -> None:
+        """Keep one event of an Ingestion Run, after the ones already kept."""
+        ...
+
+    async def runs(self) -> Sequence[str]:
+        """The id of every run that has events, oldest first (by its first event kept)."""
+        ...
+
+    async def events(self, run_id: str) -> Sequence[PipelineEvent]:
+        """Every event kept for this run, in the order they were added."""
+        ...
+
+
+class Observer(Protocol):
+    """Subscribes to the events of an Ingestion Run, in the order they happen.
+
+    An observer only watches: if `notify` raises, the run stops, so an observer
+    that can fail (one writing to a network, say) should catch its own errors.
+    """
+
+    async def notify(self, event: PipelineEvent) -> None: ...

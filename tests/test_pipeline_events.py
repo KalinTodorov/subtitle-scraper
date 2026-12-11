@@ -1,0 +1,94 @@
+"""An Ingestion Run reports what it does as events, and a broken Record does not stop it."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from test_pipeline_skip import Run, files, folder_with_two_files
+
+from libai.core import (
+    ChunksIndexed,
+    ExtractionError,
+    PipelineEvent,
+    RecordFailed,
+    RunFinished,
+    RunStarted,
+    Stage,
+)
+
+
+class Recorder:
+    """An observer that keeps every event it is sent."""
+
+    def __init__(self) -> None:
+        self.events: list[PipelineEvent] = []
+
+    async def notify(self, event: PipelineEvent) -> None:
+        self.events.append(event)
+
+
+def folder_with_a_corrupt_file(root: Path) -> Path:
+    folder = folder_with_two_files(root)
+    (folder / "corrupt.txt").write_bytes(b"\xff\xfe\xfa not utf-8")
+    return folder
+
+
+async def test_a_corrupt_file_becomes_a_failed_record_and_the_rest_succeed(
+    tmp_path: Path,
+) -> None:
+    folder = folder_with_a_corrupt_file(tmp_path)
+    recorder = Recorder()
+
+    report = await Run(files(folder), tmp_path / "state.db").pipeline.run(observers=[recorder])
+
+    assert (report.records, report.ingested) == (3, 2)
+    [failed] = report.failed
+    assert failed.key.source_id == "corrupt.txt"
+    assert failed.stage is Stage.EXTRACTION
+    assert "utf-8" in failed.reason
+
+    events = recorder.events
+    assert isinstance(events[0], RunStarted)
+    assert isinstance(events[-1], RunFinished) and events[-1].aborted is None
+    assert {e.key.source_id for e in events if isinstance(e, ChunksIndexed)} == {
+        "rice.txt",
+        "roads.txt",
+    }
+    assert [e for e in events if isinstance(e, RecordFailed)] == [failed]
+    assert {e.run_id for e in events} == {report.run_id}
+
+
+async def test_fail_fast_stops_the_run_at_the_first_failed_record(tmp_path: Path) -> None:
+    folder = folder_with_a_corrupt_file(tmp_path)  # corrupt.txt is fetched first
+    run, recorder = Run(files(folder), tmp_path / "state.db"), Recorder()
+
+    with pytest.raises(ExtractionError) as raised:
+        await run.pipeline.run(observers=[recorder], fail_fast=True)
+
+    assert isinstance(raised.value.__cause__, UnicodeDecodeError)
+    assert run.embedder.embedded == 0, "no Record after the failed one is processed"
+    *_, failed, finished = recorder.events
+    assert isinstance(failed, RecordFailed) and failed.key.source_id == "corrupt.txt"
+    assert isinstance(finished, RunFinished)
+    assert finished.aborted is not None and "utf-8" in finished.aborted
+
+
+async def test_runs_and_their_failed_records_are_kept_in_the_state_store(
+    tmp_path: Path,
+) -> None:
+    folder, state = folder_with_a_corrupt_file(tmp_path), tmp_path / "state.db"
+    first = await Run(files(folder), state).pipeline.run()
+    (folder / "corrupt.txt").unlink()
+    second = await Run(files(folder), state).pipeline.run()
+
+    reports = await Run(files(folder), state).pipeline.runs()  # as a later process sees them
+
+    assert [r.run_id for r in reports] == [first.run_id, second.run_id]
+    kept_first, kept_second = reports
+    assert kept_first.finished and kept_first.aborted is None
+    assert (kept_first.records, kept_first.ingested) == (3, 2)
+    assert [(f.key.source_id, f.stage) for f in kept_first.failed] == [
+        ("corrupt.txt", Stage.EXTRACTION)
+    ]
+    assert (kept_second.records, kept_second.skipped, kept_second.failed) == (2, 2, [])

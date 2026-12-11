@@ -8,7 +8,8 @@ reports, indicators, files, databases) into traceable, retrievable Chunks for RA
 ```sh
 uv sync
 cp libai.example.yaml libai.yaml
-uv run libai ingest
+uv run libai ingest     # exits 1 if any Record failed; --fail-fast stops at the first
+uv run libai runs       # past Ingestion Runs, oldest first
 uv run libai search "travel time to the health post"
 ```
 

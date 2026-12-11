@@ -69,3 +69,64 @@ def test_second_ingest_reports_unchanged_records_as_skipped(
     out = capsys.readouterr().out
     assert "3 records: 0 ingested, 3 skipped (unchanged)" in out
     assert "0 removed" in out
+
+
+@pytest.fixture
+def corrupt_config(tmp_path: Path) -> Path:
+    """A folder of two good files and one that is not valid UTF-8, with SQLite state."""
+    folder = tmp_path / "docs"
+    folder.mkdir()
+    (folder / "corrupt.txt").write_bytes(b"\xff\xfe\xfa not utf-8")
+    (folder / "rice.txt").write_text("Boro rice harvest rose.", encoding="utf-8")
+    (folder / "roads.txt").write_text("Rural roads cut travel time.", encoding="utf-8")
+    path = tmp_path / "libai.yaml"
+    path.write_text(
+        f"""
+sources: [{{type: files, name: local, path: {folder.as_posix()}}}]
+extractor: {{type: text}}
+chunker: {{type: fixed, size: 120, overlap: 20}}
+embedder: {{type: fake}}
+sinks: [{{type: memory, path: {(tmp_path / "index.json").as_posix()}}}]
+state: {{type: sqlite, path: {(tmp_path / "state.db").as_posix()}}}
+""",
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_a_failed_record_is_shown_and_the_exit_code_is_non_zero(
+    corrupt_config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["ingest", "--config", str(corrupt_config)]) == 1
+
+    out, err = capsys.readouterr()
+    assert "3 records: 2 ingested" in out
+    assert "1 failed" in out
+    assert "local:rice.txt" in err and "local:roads.txt" in err, "progress for each Record"
+    [failure] = [line for line in err.splitlines() if "local:corrupt.txt" in line]
+    assert "extraction" in failure and "utf-8" in failure
+
+
+def test_fail_fast_stops_at_the_first_failed_record(
+    corrupt_config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["ingest", "--config", str(corrupt_config), "--fail-fast"]) == 1
+
+    out, err = capsys.readouterr()
+    assert "local:rice.txt" not in err, "nothing after the corrupt file is processed"
+    assert "stopped" in err and "extraction" in err
+    assert "records:" not in out
+
+
+def test_runs_lists_every_ingestion_run_oldest_first(
+    corrupt_config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    main(["ingest", "--config", str(corrupt_config)])
+    main(["ingest", "--config", str(corrupt_config), "--fail-fast"])
+    capsys.readouterr()
+
+    assert main(["runs", "--config", str(corrupt_config)]) == 0
+
+    first, second = capsys.readouterr().out.splitlines()
+    assert "finished" in first and "3 records" in first and "1 failed" in first
+    assert "stopped" in second and "extraction" in second

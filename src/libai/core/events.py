@@ -1,0 +1,98 @@
+"""What an Ingestion Run reports while it runs: typed, serialisable events.
+
+The Pipeline emits one event per thing that happens, in order. Observers
+subscribe to them (a progress display, a RunReport) and the StateStore keeps
+them, so a run can be inspected after it ended. Every event carries its run's
+id and the time it happened, and is a frozen model that round-trips through
+JSON: `EVENT_ADAPTER.validate_json(event.model_dump_json())` gives it back.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from enum import StrEnum
+from typing import Annotated, Literal
+
+from pydantic import Field, TypeAdapter
+
+from libai.core.models import Frozen, RecordKey
+
+
+class Stage(StrEnum):
+    """A stage of the Pipeline that can fail for one Record."""
+
+    CONNECTOR = "connector"  # fetching Records, or loading one's payload
+    EXTRACTION = "extraction"
+    CHUNKING = "chunking"
+    EMBEDDING = "embedding"
+    SINK = "sink"
+
+
+class SkipReason(StrEnum):
+    FINGERPRINT = "fingerprint"  # same Fingerprint: not even loaded
+    SAME_CONTENT = "same_content"  # loaded, but the Content Hash matched
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+class _Event(Frozen):
+    run_id: str
+    at: datetime = Field(default_factory=_now)
+
+
+class RunStarted(_Event):
+    type: Literal["run_started"] = "run_started"
+
+
+class RecordSkipped(_Event):
+    """A Record that needed no chunking or embedding this run."""
+
+    type: Literal["record_skipped"] = "record_skipped"
+    key: RecordKey
+    reason: SkipReason
+
+
+class ChunksIndexed(_Event):
+    """A Record whose Chunks replaced everything every Sink held for it."""
+
+    type: Literal["chunks_indexed"] = "chunks_indexed"
+    key: RecordKey
+    chunks: int
+
+
+class RecordRemoved(_Event):
+    """A Record gone from its Source, taken out of every Sink and the StateStore."""
+
+    type: Literal["record_removed"] = "record_removed"
+    key: RecordKey
+
+
+class RecordFailed(_Event):
+    """A Failed Record: the stage that failed and why. The run goes on without it.
+
+    `removing` is set when the Record failed while being removed (ADR 0006),
+    rather than while being ingested.
+    """
+
+    type: Literal["record_failed"] = "record_failed"
+    key: RecordKey
+    stage: Stage
+    reason: str
+    removing: bool = False
+
+
+class RunFinished(_Event):
+    """The last event of every run. `aborted` says why, if the run stopped early."""
+
+    type: Literal["run_finished"] = "run_finished"
+    aborted: str | None = None
+
+
+PipelineEvent = Annotated[
+    RunStarted | RecordSkipped | ChunksIndexed | RecordRemoved | RecordFailed | RunFinished,
+    Field(discriminator="type"),
+]
+
+EVENT_ADAPTER: TypeAdapter[PipelineEvent] = TypeAdapter(PipelineEvent)

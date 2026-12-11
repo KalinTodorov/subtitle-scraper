@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from libai.core import BaseComponent, ComponentConfig, RecordKey, RecordState
+from libai.core import BaseComponent, ComponentConfig, PipelineEvent, RecordKey, RecordState
 
 
 class MemoryStateStoreConfig(ComponentConfig):
@@ -15,6 +15,7 @@ class MemoryStateStore(BaseComponent[MemoryStateStoreConfig]):
     def __init__(self, config: MemoryStateStoreConfig) -> None:
         super().__init__(config)
         self._states: dict[RecordKey, RecordState] = {}
+        self._events: dict[str, list[PipelineEvent]] = {}  # dicts keep insertion order
 
     async def get(self, key: RecordKey) -> RecordState | None:
         return self._states.get(key)
@@ -27,3 +28,12 @@ class MemoryStateStore(BaseComponent[MemoryStateStoreConfig]):
 
     async def delete(self, key: RecordKey) -> None:
         self._states.pop(key, None)
+
+    async def add_event(self, event: PipelineEvent) -> None:
+        self._events.setdefault(event.run_id, []).append(event)
+
+    async def runs(self) -> Sequence[str]:
+        return list(self._events)
+
+    async def events(self, run_id: str) -> Sequence[PipelineEvent]:
+        return list(self._events.get(run_id, []))

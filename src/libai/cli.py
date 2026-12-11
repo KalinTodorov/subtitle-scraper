@@ -1,6 +1,7 @@
-"""Command-line entry point: `libai ingest` and `libai search`.
+"""Command-line entry point: `libai ingest`, `libai runs` and `libai search`.
 
-The CLI is a thin consumer of the public API (build_pipeline, run, search).
+The CLI is a thin consumer of the public API (build_pipeline, run, runs,
+search). Its progress display is an observer of the run's events.
 """
 
 from __future__ import annotations
@@ -10,8 +11,58 @@ import sys
 import textwrap
 from collections.abc import Sequence
 from pathlib import Path
+from typing import TextIO
 
 from libai.config import ConfigError, build_pipeline
+from libai.core import (
+    ChunksIndexed,
+    PipelineEvent,
+    RecordFailed,
+    RecordRemoved,
+    RecordSkipped,
+    SkipReason,
+    StageError,
+)
+from libai.report import RunReport
+
+
+class ProgressDisplay:
+    """Prints one line per Record as the run's events arrive."""
+
+    def __init__(self, stream: TextIO) -> None:
+        self.stream = stream
+
+    async def notify(self, event: PipelineEvent) -> None:
+        match event:
+            case RecordSkipped(reason=SkipReason.FINGERPRINT):
+                line = f"skipped  {event.key} (unchanged)"
+            case RecordSkipped(reason=SkipReason.SAME_CONTENT):
+                line = f"skipped  {event.key} (same content)"
+            case ChunksIndexed():
+                line = f"indexed  {event.key} ({event.chunks} chunks)"
+            case RecordRemoved():
+                line = f"removed  {event.key} (gone from its Source)"
+            case RecordFailed():
+                doing = " while removing it" if event.removing else ""
+                line = f"FAILED   {event.key} at {event.stage}{doing}: {event.reason}"
+            case _:
+                return
+        print(f"  {line}", file=self.stream, flush=True)
+
+
+def _counts(report: RunReport) -> str:
+    return (
+        f"{report.records} records: {report.ingested} ingested, {report.skipped} skipped"
+        f" (unchanged), {report.same_content} with the same content (not re-embedded);"
+        f" {report.removed} removed (gone from their Source); {len(report.failed)} failed;"
+        f" {report.chunks} chunks written."
+    )
+
+
+def _outcome(report: RunReport) -> str:
+    if report.aborted is not None:
+        return f"stopped: {report.aborted}"
+    return "finished" if report.finished else "unfinished (the process ended mid-run)"
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -25,7 +76,9 @@ def _parser() -> argparse.ArgumentParser:
         )
         return command
 
-    add("ingest", "Run an Ingestion Run over every configured Source")
+    ingest = add("ingest", "Run an Ingestion Run over every configured Source")
+    ingest.add_argument("--fail-fast", action="store_true", help="stop at the first Failed Record")
+    add("runs", "List the Ingestion Runs the StateStore kept, oldest first")
     search = add("search", "Find the Chunks closest to a query")
     search.add_argument("query")
     search.add_argument("-k", type=int, default=5, help="number of results (default 5)")
@@ -41,13 +94,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     if args.command == "ingest":
-        summary = pipeline.run_sync()
-        print(
-            f"{summary.records} records: {summary.ingested} ingested, {summary.skipped} skipped"
-            f" (unchanged), {summary.same_content} with the same content (not re-embedded);"
-            f" {summary.removed} removed (gone from their Source); {summary.chunks} chunks"
-            " written."
-        )
+        try:
+            report = pipeline.run_sync(
+                observers=[ProgressDisplay(sys.stderr)], fail_fast=args.fail_fast
+            )
+        except StageError as exc:
+            print(f"libai: run stopped at {exc.stage}: {exc}", file=sys.stderr)
+            return 1
+        print(_counts(report))
+        return 1 if report.failed else 0
+
+    if args.command == "runs":
+        reports = pipeline.runs_sync()
+        if not reports:
+            print("No runs yet.")
+        for report in reports:
+            started = f"{report.started_at:%Y-%m-%d %H:%M:%S}" if report.started_at else "?"
+            print(f"{report.run_id}  {started}  {_outcome(report)}  {_counts(report)}")
         return 0
 
     hits = pipeline.search_sync(args.query, k=args.k)

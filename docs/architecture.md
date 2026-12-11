@@ -51,13 +51,48 @@ taking each **Record** only as far as it needs to go:
    (`replace(key, [])`) and then from the StateStore (ADR 0006). A fetch that fails raises
    before this step, so an unreachable Source never empties the Sinks.
 
-The run's `RunSummary` counts the Records seen, how many were skipped, how many had the same
-Content, how many were removed, and the Chunks written. Each Connector must name a different
-Source, or one's removal step would delete the other's Records; the Pipeline refuses two
-Connectors with the same `source`, and stops a run if a Connector yields a Record whose key
-names another Source.
+Each Connector must name a different Source, or one's removal step would delete the other's
+Records; the Pipeline refuses two Connectors with the same `source`, and stops a run if a
+Connector yields a Record whose key names another Source.
+
 `Pipeline.search()` embeds a query and asks the first `Searchable` **Sink** for the nearest
 **Chunks**.
+
+### Events, observers and Failed Records
+
+A run reports what it does as typed, serialisable events (`core/events.py`), each carrying
+the run's id and when it happened:
+
+| Event | When |
+|---|---|
+| `RunStarted` | first, once per run |
+| `RecordSkipped` | step 1 (`reason: fingerprint`) or step 2 (`reason: same_content`) |
+| `ChunksIndexed` | step 3 finished: every Sink holds the Record's new Chunks |
+| `RecordRemoved` | step 4 finished for one Record |
+| `RecordFailed` | a **Failed Record**: the `stage` that failed and the `reason` |
+| `RunFinished` | last, once per run; `aborted` says why if the run stopped early |
+
+`run(observers=[...])` sends every event, in order, to each observer: anything with
+`async notify(event)` (the `Observer` Protocol). The Pipeline does no counting and no
+printing of its own. `RunReport` (`report.py`) is an observer that sums the events up, and
+`run()` returns it. The CLI's progress display is another one. Before any observer hears an
+event, the StateStore keeps it (`add_event`). So `Pipeline.runs()` can rebuild a `RunReport`
+for every past run from its stored events (`RunReport.from_events`). `libai runs` lists them.
+
+Whatever a component raises is wrapped in the typed error for its stage, with the original as
+`__cause__`: `ConnectorError`, `ExtractionError`, `ChunkingError`, `EmbeddingError` or
+`SinkError`, all `StageError`s (`core/errors.py`). When one Record fails, it becomes a Failed
+Record and the run goes on with the next. The Record is retried on the next run with no
+extra bookkeeping. A new Record has no state. A changed Record still has its old Fingerprint
+stored. A Record a Sink failed on stays `pending`. `run(fail_fast=True)` (`libai ingest
+--fail-fast`) instead stops at the first Failed Record and raises its StageError. Two things
+always stop a run, because they are not about one Record:
+
+- A fetch that fails raises `ConnectorError`, and that Source's Records are not removed.
+- A StateStore that fails raises its own error.
+
+Either way, the run still emits `RunFinished` with `aborted` set. `libai ingest` exits with
+code 1 when any Record failed.
 
 ## Packages and the dependency rule
 
@@ -66,9 +101,10 @@ libai/
   core/         models + Protocols + optional BaseComponent      ← depends on nothing in libai
   connectors/   extractors/   chunkers/   embedders/   sinks/   state/
                 concrete components                              ← depend on core only
-  pipeline.py   orchestration                                    ← depends on core only
+  pipeline.py   orchestration                                    ← depends on core (and report)
+  report.py     RunReport: an observer summing up a run          ← depends on core only
   config.py     composition root: YAML → wired Pipeline          ← the only module naming concrete classes
-  cli.py        `libai ingest` / `libai search`                  ← uses the public API
+  cli.py        `libai ingest` / `runs` / `search`               ← uses the public API
   testing/      contract test suites, one per Protocol           ← depends on core (and pytest)
 ```
 
@@ -99,7 +135,7 @@ an earlier stage produced.
 
 One `typing.Protocol` per stage. They are structural: any class with the right async methods
 qualifies, without inheriting from anything. Every method is `async` (ADR 0001); the
-Pipeline offers `run_sync()` and `search_sync()` for callers without an event loop.
+Pipeline offers `run_sync()`, `runs_sync()` and `search_sync()` for callers without an event loop.
 
 | Protocol | Role | Skeleton implementation |
 |---|---|---|
@@ -109,7 +145,8 @@ Pipeline offers `run_sync()` and `search_sync()` for callers without an event lo
 | `Embedder` | `identity`, `embed_documents(texts)`, `embed_query(text)`. | `FakeEmbedder`: hashed bag-of-words, deterministic |
 | `Sink` | `replace(key, chunks)`: idempotent "replace everything for this Record". | `MemorySink` |
 | `Searchable` | `search(vector, k)`: a Sink that can answer vector queries. | `MemorySink` |
-| `StateStore` | `get(key)` / `put(state)`; `keys(source)` lists a Source's Records; `delete(key)` forgets one. | `MemoryStateStore`; `SqliteStateStore` keeps state in a file between runs |
+| `Observer` | `notify(event)`: hears every event of a run, in order. | `RunReport`; the CLI's progress display |
+| `StateStore` | `get(key)` / `put(state)`; `keys(source)` lists a Source's Records; `delete(key)` forgets one; `add_event(event)`, `runs()` and `events(run_id)` keep each run's events. | `MemoryStateStore`; `SqliteStateStore` keeps state in a file between runs |
 
 ### BaseComponent (`core/base.py`)
 
@@ -192,7 +229,7 @@ manager (as the Pipeline does) and closes it afterwards. Checks run their async 
 | `ChunkerContract` | `chunker`, `max_chunk_size`; optionally `record`, `content` | every Chunk carries its Record's key and ordinals 0..n-1; each Chunk's Position lies in one section whose text at those offsets is the Chunk's text; no empty Chunks; no Chunk over `max_chunk_size`; blank Content gives none |
 | `EmbedderContract` | `embedder`; optionally `tolerance` | vectors have `identity.dimensions`; a batch gives one vector per text, in order; an empty batch gives none |
 | `SinkContract` | `sink`; optionally `dimensions` | replacing a Record twice leaves one copy of its Chunks; replacing with fewer (or no) Chunks removes the rest; other Records are untouched; if `Searchable`, search returns at most `k` hits, best first |
-| `StateStoreContract` | `state_store` | put then get round-trips; an unknown Record has no state; a later put wins; the same source id in two Sources stays apart; `keys` lists one Source's Records only; a deleted Record is gone and deleting an unknown one is no error |
+| `StateStoreContract` | `state_store` | put then get round-trips; an unknown Record has no state; a later put wins; the same source id in two Sources stays apart; `keys` lists one Source's Records only; a deleted Record is gone and deleting an unknown one is no error; events come back per run in the order added, with every field; runs are listed oldest first |
 
 A few rules the checks assume:
 
