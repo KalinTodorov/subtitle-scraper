@@ -11,7 +11,8 @@ To find vanished Records, each Connector names its Source (`Connector.source`), 
 
 ## Consequences
 
-- Removal happens only after a fetch finishes. A fetch that raises (an unreachable API, a missing folder) stops the run before the removal step, so an outage can never empty the indexes.
+- Removal happens only after a fetch finishes. A fetch that raises (an unreachable API, a missing folder) stops the run before the removal step, so an outage can never empty the Sinks.
 - A Connector must yield *every* Record of its Source on each fetch. A Connector that fetches only part of a Source (a date filter, say, or "changed since") would have everything else removed. Such a Connector needs its own Source name, or a different removal rule.
-- Two Connectors cannot share a Source name; the Pipeline rejects that when it is built.
-- Removal is ordered like ingestion (ADR 0004): Sinks first, StateStore last. If a Sink fails, the StateStore still holds the Record and the next run removes it again.
+- Two Connectors cannot share a Source name; the Pipeline rejects that when it is built. A Record whose key names a different Source than its Connector stops the run.
+- Removal only covers the Sources of the configured Connectors. Taking a Connector out of the config, or renaming its Source, leaves the old Source's Records in the Sinks; a renamed Source is ingested afresh under its new name.
+- Removal is ordered like ingestion (ADR 0004): Sinks first, StateStore last. If a Sink fails, the StateStore still holds the Record and the next run removes it again. For the same reason a Record is put in the StateStore as `pending` before any Sink is written, so a new Record that reached only some Sinks is still found and removed.

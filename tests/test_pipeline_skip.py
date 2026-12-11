@@ -68,11 +68,11 @@ class CountingEmbedder:
 class Run:
     """One Ingestion Run from `connector`, with fresh components as a new process would have.
 
-    Give `index_path` to keep the Sink's Chunks between runs, as the CLI does.
+    Give `sink_path` to keep the Sink's Chunks between runs, as the CLI does.
     """
 
     def __init__(
-        self, connector: Connector, state_path: Path, index_path: Path | None = None
+        self, connector: Connector, state_path: Path, sink_path: Path | None = None
     ) -> None:
         self.connector = CountingConnector(connector)
         self.extractor = CountingExtractor()
@@ -82,7 +82,7 @@ class Run:
             extractor=self.extractor,
             chunker=FixedSizeChunker(FixedSizeChunkerConfig(size=50, overlap=0)),
             embedder=self.embedder,
-            sinks=[MemorySink(MemorySinkConfig(path=index_path))],
+            sinks=[MemorySink(MemorySinkConfig(path=sink_path))],
             state=SqliteStateStore(SqliteStateStoreConfig(path=state_path)),
         )
 

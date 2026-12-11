@@ -178,6 +178,9 @@ class Pipeline:
         Fingerprint is never skipped that way. A Record whose Content Hash
         matches is not chunked or embedded again; only its new Fingerprint is
         stored. Anything else replaces all of the Record's Chunks in every Sink.
+
+        Only a done Record is trusted: a pending one may sit in some Sinks and
+        not others, so it is written again whatever its hashes say.
         """
         known = await self.state.get(record.key)
         if known is not None and known.status is not RecordStatus.DONE:
@@ -203,17 +206,19 @@ class Pipeline:
             EmbeddedChunk(chunk=chunk, vector=tuple(vector))
             for chunk, vector in zip(chunks, vectors, strict=True)
         ]
+        state = RecordState(
+            key=record.key,
+            fingerprint=record.fingerprint,
+            content_hash=content_hash,
+            status=RecordStatus.PENDING,
+        )
+        # Pending before any Sink is written: if one fails, the next run neither
+        # trusts the old Content Hash nor loses track of a Record to remove.
+        await self.state.put(state)
         for sink in self.sinks:
             await sink.replace(record.key, embedded)
         # Only after every Sink accepted the Record is it done (ADR 0004).
-        await self.state.put(
-            RecordState(
-                key=record.key,
-                fingerprint=record.fingerprint,
-                content_hash=content_hash,
-                status=RecordStatus.DONE,
-            )
-        )
+        await self.state.put(state.model_copy(update={"status": RecordStatus.DONE}))
         return _Outcome.INGESTED, len(embedded)
 
     async def _remove_vanished(self, source: str, seen: set[RecordKey]) -> int:

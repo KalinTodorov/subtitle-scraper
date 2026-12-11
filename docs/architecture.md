@@ -36,13 +36,16 @@ taking each **Record** only as far as it needs to go:
 
 1. **Fingerprint unchanged** → skipped. Before loading a Record's payload the Pipeline asks
    the StateStore what it remembers; a Record that is done with the same **Fingerprint** is
-   neither downloaded nor extracted. A Record without a Fingerprint never skips here.
+   neither downloaded nor extracted. A Record without a Fingerprint never skips here, so it
+   is downloaded and extracted on every run (step 2 still spares the embedding).
 2. **Content Hash unchanged** → the payload is loaded and extracted, but if the **Content
    Hash** matches the stored one (a file touched but not edited, say), nothing is chunked or
    embedded. Only the new Fingerprint is stored, so the next run skips at step 1.
 3. **Content changed** (or new) → chunked, embedded, and every Sink's `replace(key, chunks)`
    swaps all of the Record's Chunks for the new ones. Chunks are never patched one by one, so
-   no stale or duplicate Chunks survive an edit.
+   no stale or duplicate Chunks survive an edit. The StateStore marks the Record `pending`
+   before the first Sink write and `done` after the last. Steps 1 and 2 trust only `done`
+   state, so a Record a Sink failed on is written again in full on the next run.
 4. **Gone from the Source** → removed. Once a Source's fetch has run to the end, every Record
    of that Source the StateStore knows but the fetch did not yield is removed from every Sink
    (`replace(key, [])`) and then from the StateStore (ADR 0006). A fetch that fails raises
@@ -51,7 +54,8 @@ taking each **Record** only as far as it needs to go:
 The run's `RunSummary` counts the Records seen, how many were skipped, how many had the same
 Content, how many were removed, and the Chunks written. Each Connector must name a different
 Source, or one's removal step would delete the other's Records; the Pipeline refuses two
-Connectors with the same `source`.
+Connectors with the same `source`, and stops a run if a Connector yields a Record whose key
+names another Source.
 `Pipeline.search()` embeds a query and asks the first `Searchable` **Sink** for the nearest
 **Chunks**.
 

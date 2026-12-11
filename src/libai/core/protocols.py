@@ -70,7 +70,11 @@ class Sink(Protocol):
     """A destination for indexed Chunks. Writes are idempotent per Record."""
 
     async def replace(self, key: RecordKey, chunks: Sequence[EmbeddedChunk]) -> None:
-        """Replace everything held for this Record with these Chunks."""
+        """Replace everything held for this Record with these Chunks.
+
+        Replacing with no Chunks removes the Record: that is how the Pipeline
+        takes out a Record gone from its Source (ADR 0006).
+        """
         ...
 
 

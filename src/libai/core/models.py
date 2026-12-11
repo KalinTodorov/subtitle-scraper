@@ -138,7 +138,8 @@ class SearchHit(Frozen):
 
 
 class RecordStatus(StrEnum):
-    DONE = "done"
+    PENDING = "pending"  # being written to the Sinks; they may hold some of it, or none
+    DONE = "done"  # every Sink holds exactly this Content
 
 
 class RecordState(Frozen):
