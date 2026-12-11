@@ -6,6 +6,8 @@ class only removes boilerplate that most implementations would repeat.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from contextlib import AbstractAsyncContextManager, AsyncExitStack
 from types import TracebackType
 from typing import Self
 
@@ -48,3 +50,21 @@ class BaseComponent[ConfigT: ComponentConfig]:
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}({self.config!r})"
+
+
+async def open_components(components: Iterable[object]) -> AsyncExitStack:
+    """Enter, in order, each component that is an async context manager.
+
+    Closing the returned stack closes them in reverse order. If one fails to
+    open, those already open are closed before the error propagates. Only
+    resource-holding components are context managers; the rest are passed over.
+    """
+    stack = AsyncExitStack()
+    try:
+        for component in components:
+            if isinstance(component, AbstractAsyncContextManager):
+                await stack.enter_async_context(component)
+    except BaseException:
+        await stack.aclose()
+        raise
+    return stack

@@ -81,7 +81,10 @@ class Registry[T]:
             config = entry.config_model.model_validate(settings)
         except ValidationError as exc:
             raise ConfigError(f"{self.kind} {name!r}: {exc}") from exc
-        return entry.build(config)
+        try:
+            return entry.build(config)
+        except ImportError as exc:  # an optional extra the component needs is not installed
+            raise ConfigError(f"{self.kind} {name!r}: {exc}") from exc
 
 
 CONNECTORS: Registry[Connector] = Registry("connector")

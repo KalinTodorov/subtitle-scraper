@@ -1,6 +1,6 @@
 """The core: models and Protocols. It imports nothing else from libai."""
 
-from libai.core.base import BaseComponent, ComponentConfig
+from libai.core.base import BaseComponent, ComponentConfig, open_components
 from libai.core.errors import (
     ChunkingError,
     ConnectorError,
@@ -85,4 +85,5 @@ __all__ = [
     "Stage",
     "StageError",
     "StateStore",
+    "open_components",
 ]

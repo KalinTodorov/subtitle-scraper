@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from contextlib import AbstractAsyncContextManager, AsyncExitStack
+from contextlib import AsyncExitStack
 from types import TracebackType
 from typing import Self
 
-from libai.core import Content, ExtractionError, Extractor, Record
+from libai.core import Content, ExtractionError, Extractor, Record, open_components
 
 
 class ExtractorRouter:
@@ -19,28 +19,23 @@ class ExtractorRouter:
     """
 
     def __init__(self, routes: Mapping[str, Extractor]) -> None:
-        self.routes = {_bare(mime): extractor for mime, extractor in routes.items()}
+        self._routes = {_bare(mime): extractor for mime, extractor in routes.items()}
         self._stack: AsyncExitStack | None = None
 
     async def extract(self, record: Record, payload: bytes) -> Content:
         mime = _bare(record.mime_type)
-        extractor = self.routes.get(mime) or self.routes.get(mime.split("/")[0] + "/*")
+        extractor = self._routes.get(mime) or self._routes.get(mime.split("/")[0] + "/*")
         if extractor is None:
-            known = ", ".join(sorted(self.routes)) or "none"
+            known = ", ".join(sorted(self._routes)) or "none"
             raise ExtractionError(f"No extractor for MIME type {mime!r} (routes: {known})")
         return await extractor.extract(record, payload)
 
     async def __aenter__(self) -> Self:
-        stack = AsyncExitStack()
-        try:
-            # One extractor may serve several routes; open it once.
-            for extractor in {id(e): e for e in self.routes.values()}.values():
-                if isinstance(extractor, AbstractAsyncContextManager):
-                    await stack.enter_async_context(extractor)
-        except BaseException:
-            await stack.aclose()
-            raise
-        self._stack = stack
+        if self._stack is not None:
+            raise RuntimeError("ExtractorRouter is already open")
+        # One extractor may serve several routes; open it once.
+        unique = {id(extractor): extractor for extractor in self._routes.values()}
+        self._stack = await open_components(unique.values())
         return self
 
     async def __aexit__(
@@ -54,7 +49,7 @@ class ExtractorRouter:
             await stack.aclose()
 
     def __repr__(self) -> str:
-        return f"ExtractorRouter({self.routes!r})"
+        return f"ExtractorRouter({self._routes!r})"
 
 
 def _bare(mime_type: str) -> str:

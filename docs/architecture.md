@@ -160,7 +160,8 @@ an async context manager.
 ### Resource lifecycle
 
 Components that hold resources (files, connections, clients) are async context managers.
-`Pipeline.__aenter__` enters every component that is one, using an `AsyncExitStack`, and
+`Pipeline.__aenter__` enters every component that is one, with `open_components()` (an
+`AsyncExitStack`; `ExtractorRouter` opens its extractors the same way), and
 `__aexit__` closes them in reverse order, even if the run failed. `run()` and `search()` open
 the Pipeline themselves when the caller has not. `MemorySink` uses this to load its JSON
 snapshot on open and write it on close, and `SqliteStateStore` to open its database.
@@ -202,6 +203,8 @@ environment, or else from `.env` (read with pydantic-settings). A missing variab
 1. Write a typed config model (subclass `ComponentConfig`) and a class with the methods of
    the stage's Protocol whose constructor takes that config. Optionally inherit
    `BaseComponent[YourConfig]`.
+   A component that needs an optional extra (`PyMuPdfExtractor`, say) imports it in its
+   constructor, so a missing extra is a `ConfigError` when the Pipeline is built.
 2. Register both in `config.py`, for example `SINKS.register("pgvector", PgVectorConfig, PgVectorSink)`.
 3. Use it in YAML by its `type:` name.
 

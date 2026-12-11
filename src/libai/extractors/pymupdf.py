@@ -23,28 +23,25 @@ class PyMuPdfExtractorConfig(ComponentConfig):
 
 
 class PyMuPdfExtractor(BaseComponent[PyMuPdfExtractorConfig]):
-    """Reads each page's text with PyMuPDF; same sections and Positions as PdfExtractor."""
+    """Reads each page's text with PyMuPDF; same sections and Positions as PdfExtractor.
 
-    _pymupdf: Any = None
+    Without the extra installed, building one raises ImportError, so a config
+    naming it fails when the Pipeline is built rather than mid-run.
+    """
 
-    async def open(self) -> None:
-        self._load()
+    def __init__(self, config: PyMuPdfExtractorConfig) -> None:
+        super().__init__(config)
+        try:
+            self._pymupdf: Any = importlib.import_module("pymupdf")
+        except ImportError as exc:
+            raise ImportError(
+                "the 'pymupdf' extractor needs PyMuPDF: pip install libai[pymupdf]"
+            ) from exc
 
     async def extract(self, record: Record, payload: bytes) -> Content:
-        pymupdf = self._load()
-        return content_from_pages(await asyncio.to_thread(_page_texts, pymupdf, payload))
-
-    def _load(self) -> Any:
-        if self._pymupdf is None:
-            try:
-                self._pymupdf = importlib.import_module("pymupdf")
-            except ImportError as exc:
-                raise ImportError(
-                    "The 'pymupdf' extractor needs PyMuPDF: pip install libai[pymupdf]"
-                ) from exc
-        return self._pymupdf
+        return content_from_pages(await asyncio.to_thread(_page_texts, self._pymupdf, payload))
 
 
 def _page_texts(pymupdf: Any, payload: bytes) -> list[str]:
-    with _MUPDF, pymupdf.open(stream=payload, filetype="pdf") as document:
-        return [str(page.get_text()) for page in document]
+    with _MUPDF, pymupdf.open(stream=payload, filetype="pdf") as pdf:
+        return [str(page.get_text()) for page in pdf]

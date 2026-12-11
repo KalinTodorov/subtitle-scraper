@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Sequence
 from contextlib import (
-    AbstractAsyncContextManager,
     AsyncExitStack,
     aclosing,
     asynccontextmanager,
@@ -49,6 +48,7 @@ from libai.core import (
     Stage,
     StageError,
     StateStore,
+    open_components,
 )
 from libai.core.errors import STAGE_ERRORS
 from libai.report import RunReport
@@ -103,16 +103,7 @@ class Pipeline:
     async def __aenter__(self) -> Self:
         if self._stack is not None:
             raise RuntimeError("Pipeline is already open")
-        stack = AsyncExitStack()
-        try:
-            for component in self._components():
-                # Only resource-holding components are context managers.
-                if isinstance(component, AbstractAsyncContextManager):
-                    await stack.enter_async_context(component)
-        except BaseException:
-            await stack.aclose()  # close whatever did open, in reverse order
-            raise
-        self._stack = stack
+        self._stack = await open_components(self._components())
         return self
 
     async def __aexit__(

@@ -43,14 +43,14 @@ class PdfExtractor(BaseComponent[PdfExtractorConfig]):
 
 def _page_texts(payload: bytes) -> list[str]:
     with _PDFIUM:
-        document = pypdfium2.PdfDocument(payload)
+        pdf = pypdfium2.PdfDocument(payload)
         try:
             texts: list[str] = []
-            for page in document:
+            for page in pdf:
                 textpage = page.get_textpage()
-                texts.append(textpage.get_text_bounded())
+                texts.append(textpage.get_text_range())
                 textpage.close()
                 page.close()
             return texts
         finally:
-            document.close()
+            pdf.close()

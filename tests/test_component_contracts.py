@@ -91,6 +91,7 @@ class TestPdfExtractor(ExtractorContract):
 class TestPyMuPdfExtractor(ExtractorContract):
     @pytest.fixture
     def extractor(self) -> Extractor:
+        pytest.importorskip("pymupdf", reason="needs the optional extra libai[pymupdf]")
         return PyMuPdfExtractor(PyMuPdfExtractorConfig())
 
     @pytest.fixture
@@ -104,7 +105,7 @@ class TestExtractorRouter(ExtractorContract):
         return ExtractorRouter(
             {
                 "text/plain": TextExtractor(TextExtractorConfig()),
-                "application/pdf": PyMuPdfExtractor(PyMuPdfExtractorConfig()),
+                "application/pdf": PdfExtractor(PdfExtractorConfig()),
             }
         )
 

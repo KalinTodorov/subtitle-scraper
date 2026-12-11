@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
+import pytest
+
 from libai import build_pipeline
+from libai.config import ConfigError
 from libai.core import Stage
 
 MIXED = Path(__file__).parent / "fixtures" / "mixed"  # rice.txt, report.pdf, chart.png
@@ -53,3 +57,14 @@ def test_an_unsupported_file_is_a_failed_record_and_the_rest_ingest(tmp_path: Pa
     assert failure.key.source_id == "chart.png"
     assert failure.stage is Stage.EXTRACTION
     assert "image/png" in failure.reason
+
+
+def test_a_missing_optional_extractor_fails_when_the_pipeline_is_built(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(sys.modules, "pymupdf", None)  # as if libai[pymupdf] were not installed
+    config = make_config(tmp_path / "index.json")
+    config["extractor"] = {"type": "router", "routes": {"application/pdf": {"type": "pymupdf"}}}
+
+    with pytest.raises(ConfigError, match=r"libai\[pymupdf\]"):
+        build_pipeline(config)
