@@ -24,7 +24,8 @@ class FileConnector(BaseComponent[FileConnectorConfig]):
 
     The Fingerprint is the file's modification time (in nanoseconds) and size.
     Both come from one `stat` call, so an unchanged file is skipped without
-    being read.
+    being read. On a filesystem with coarse timestamps, an edit that keeps the
+    size and lands in the same tick goes unnoticed: the price of not hashing.
     """
 
     async def fetch(self) -> AsyncIterator[Record]:

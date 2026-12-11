@@ -42,9 +42,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "ingest":
         summary = pipeline.run_sync()
-        ingested = summary.records - summary.skipped
         print(
-            f"{summary.records} records: {ingested} ingested, {summary.skipped} skipped"
+            f"{summary.records} records: {summary.ingested} ingested, {summary.skipped} skipped"
             f" (unchanged), {summary.chunks} chunks written."
         )
         return 0

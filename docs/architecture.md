@@ -35,8 +35,9 @@ An **Ingestion Run** (`Pipeline.run()`) takes every **Record** of every **Source
 these stages one at a time. Before loading a Record's payload it asks the StateStore what it
 remembers: a Record that is done and whose **Fingerprint** has not changed is skipped, so it
 is neither downloaded nor extracted. A Record without a Fingerprint is always processed. The
-run's `RunSummary` counts the Records seen, how many were skipped, and the Chunks written. `Pipeline.search()` embeds a query and asks the first
-`Searchable` **Sink** for the nearest **Chunks**.
+run's `RunSummary` counts the Records seen, how many were skipped, and the Chunks written.
+`Pipeline.search()` embeds a query and asks the first `Searchable` **Sink** for the nearest
+**Chunks**.
 
 ## Packages and the dependency rule
 
@@ -117,9 +118,9 @@ sinks: [{type: memory, path: .libai/index.json}]
 state: {type: sqlite, path: .libai/state.db}
 ```
 
-The StateStore and the Sinks must persist together. If the state survives a run but the
-index does not (a `memory` Sink with no `path`, say), the next run skips Records the index
-no longer holds.
+The StateStore and the Sinks must persist together. If the state survives a run but a Sink
+does not (a `memory` Sink with no `path`, say), the next run skips Records that Sink no
+longer holds.
 
 `build_pipeline()` looks up each `type` in that stage's `Registry`, validates the rest of the
 section against the component's typed config model (unknown keys are errors), and passes the

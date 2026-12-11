@@ -73,7 +73,7 @@ class SqliteStateStore(BaseComponent[SqliteStateStoreConfig]):
                 await asyncio.to_thread(connection.close)
 
     async def get(self, key: RecordKey) -> RecordState | None:
-        connection = self._opened()
+        connection = self._require_connection()
         async with self._lock:
             row = await asyncio.to_thread(
                 lambda: connection.execute(_SELECT, (key.source, key.source_id)).fetchone()
@@ -89,7 +89,7 @@ class SqliteStateStore(BaseComponent[SqliteStateStoreConfig]):
         )
 
     async def put(self, state: RecordState) -> None:
-        connection = self._opened()
+        connection = self._require_connection()
         values = (
             state.key.source,
             state.key.source_id,
@@ -100,7 +100,7 @@ class SqliteStateStore(BaseComponent[SqliteStateStoreConfig]):
         async with self._lock:
             await asyncio.to_thread(connection.execute, _UPSERT, values)
 
-    def _opened(self) -> sqlite3.Connection:
+    def _require_connection(self) -> sqlite3.Connection:
         if self._connection is None:
             raise RuntimeError(f"{type(self).__name__} is not open: use `async with` first")
         return self._connection

@@ -43,7 +43,7 @@ class CountingExtractor:
 
 
 class Run:
-    """One Ingestion Run over `folder`, as a fresh process would do it."""
+    """One Ingestion Run from `connector`, with fresh components as a new process would have."""
 
     def __init__(self, connector: Connector, state_path: Path) -> None:
         self.connector = CountingConnector(connector)
@@ -93,9 +93,12 @@ async def test_a_changed_file_is_ingested_again_and_the_rest_skipped(tmp_path: P
     assert (summary.records, summary.skipped) == (2, 1)
     assert second.extractor.extractions == 1
 
+    third = await Run(files(folder), state).pipeline.run()
+    assert third.skipped == 2, "the edited file's new Fingerprint must have been stored"
+
 
 class NoFingerprintConnector:
-    """A Source that cannot tell whether a Record changed."""
+    """A Connector whose Source cannot tell whether a Record changed."""
 
     def __init__(self, folder: Path) -> None:
         self.files = FileConnector(FileConnectorConfig(path=folder))

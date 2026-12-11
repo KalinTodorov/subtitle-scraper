@@ -39,6 +39,11 @@ class RunSummary(BaseModel):
     skipped: int  # Records left alone because their Fingerprint had not changed
     chunks: int  # Chunks written to the Sinks
 
+    @property
+    def ingested(self) -> int:
+        """Records taken through every stage this run."""
+        return self.records - self.skipped
+
 
 class Pipeline:
     """Wires one component per stage and runs Records through them.
