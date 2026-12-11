@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+from collections.abc import Sequence
 from pathlib import Path
 
 from libai.core import BaseComponent, ComponentConfig, RecordKey, RecordState, RecordStatus
@@ -33,6 +34,10 @@ ON CONFLICT (source, source_id) DO UPDATE SET
     content_hash = excluded.content_hash,
     status       = excluded.status
 """
+
+_KEYS = "SELECT source_id FROM record_state WHERE source = ?"
+
+_DELETE = "DELETE FROM record_state WHERE source = ? AND source_id = ?"
 
 _SELECT = """
 SELECT fingerprint, content_hash, status FROM record_state
@@ -99,6 +104,17 @@ class SqliteStateStore(BaseComponent[SqliteStateStoreConfig]):
         )
         async with self._lock:
             await asyncio.to_thread(connection.execute, _UPSERT, values)
+
+    async def keys(self, source: str) -> Sequence[RecordKey]:
+        connection = self._require_connection()
+        async with self._lock:
+            rows = await asyncio.to_thread(lambda: connection.execute(_KEYS, (source,)).fetchall())
+        return [RecordKey(source=source, source_id=source_id) for (source_id,) in rows]
+
+    async def delete(self, key: RecordKey) -> None:
+        connection = self._require_connection()
+        async with self._lock:
+            await asyncio.to_thread(connection.execute, _DELETE, (key.source, key.source_id))
 
     def _require_connection(self) -> sqlite3.Connection:
         if self._connection is None:

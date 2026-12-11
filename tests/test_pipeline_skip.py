@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
 
 from libai.chunkers.fixed import FixedSizeChunker, FixedSizeChunkerConfig
 from libai.connectors.files import FileConnector, FileConnectorConfig
-from libai.core import Connector, Content, Record
+from libai.core import Connector, Content, EmbedderIdentity, Record
 from libai.embedders.fake import FakeEmbedder, FakeEmbedderConfig
 from libai.extractors.text import TextExtractor, TextExtractorConfig
 from libai.pipeline import Pipeline
@@ -21,6 +21,10 @@ class CountingConnector:
     def __init__(self, inner: Connector) -> None:
         self.inner = inner
         self.loads = 0
+
+    @property
+    def source(self) -> str:
+        return self.inner.source
 
     def fetch(self) -> AsyncIterator[Record]:
         return self.inner.fetch()
@@ -42,18 +46,43 @@ class CountingExtractor:
         return await self.inner.extract(record, payload)
 
 
-class Run:
-    """One Ingestion Run from `connector`, with fresh components as a new process would have."""
+class CountingEmbedder:
+    """The fake Embedder, counting how many document texts it embeds."""
 
-    def __init__(self, connector: Connector, state_path: Path) -> None:
+    def __init__(self) -> None:
+        self.inner = FakeEmbedder(FakeEmbedderConfig(dimensions=16))
+        self.embedded = 0
+
+    @property
+    def identity(self) -> EmbedderIdentity:
+        return self.inner.identity
+
+    async def embed_documents(self, texts: Sequence[str]) -> Sequence[Sequence[float]]:
+        self.embedded += len(texts)
+        return await self.inner.embed_documents(texts)
+
+    async def embed_query(self, text: str) -> Sequence[float]:
+        return await self.inner.embed_query(text)
+
+
+class Run:
+    """One Ingestion Run from `connector`, with fresh components as a new process would have.
+
+    Give `index_path` to keep the Sink's Chunks between runs, as the CLI does.
+    """
+
+    def __init__(
+        self, connector: Connector, state_path: Path, index_path: Path | None = None
+    ) -> None:
         self.connector = CountingConnector(connector)
         self.extractor = CountingExtractor()
+        self.embedder = CountingEmbedder()
         self.pipeline = Pipeline(
             connectors=[self.connector],
             extractor=self.extractor,
             chunker=FixedSizeChunker(FixedSizeChunkerConfig(size=50, overlap=0)),
-            embedder=FakeEmbedder(FakeEmbedderConfig(dimensions=16)),
-            sinks=[MemorySink(MemorySinkConfig())],
+            embedder=self.embedder,
+            sinks=[MemorySink(MemorySinkConfig(path=index_path))],
             state=SqliteStateStore(SqliteStateStoreConfig(path=state_path)),
         )
 
@@ -102,6 +131,10 @@ class NoFingerprintConnector:
 
     def __init__(self, folder: Path) -> None:
         self.files = FileConnector(FileConnectorConfig(path=folder))
+
+    @property
+    def source(self) -> str:
+        return self.files.source
 
     async def fetch(self) -> AsyncIterator[Record]:
         async for record in self.files.fetch():

@@ -28,6 +28,10 @@ class FileConnector(BaseComponent[FileConnectorConfig]):
     size and lands in the same tick goes unnoticed: the price of not hashing.
     """
 
+    @property
+    def source(self) -> str:
+        return self.config.name
+
     async def fetch(self) -> AsyncIterator[Record]:
         root = self.config.path
         if not root.is_dir():
@@ -36,7 +40,7 @@ class FileConnector(BaseComponent[FileConnectorConfig]):
             stat = path.stat()
             yield Record(
                 key=RecordKey(
-                    source=self.config.name,
+                    source=self.source,
                     source_id=path.relative_to(root).as_posix(),
                 ),
                 content_ref=path.resolve().as_uri(),

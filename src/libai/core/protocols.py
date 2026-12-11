@@ -29,6 +29,11 @@ from libai.core.models import (
 class Connector(Protocol):
     """Reads Records from one Source."""
 
+    @property
+    def source(self) -> str:
+        """The Source's name: every Record this Connector yields has it as `key.source`."""
+        ...
+
     def fetch(self) -> AsyncIterator[Record]:
         """Yield every Record the Source currently holds, without their payloads."""
         ...
@@ -82,3 +87,11 @@ class StateStore(Protocol):
     async def get(self, key: RecordKey) -> RecordState | None: ...
 
     async def put(self, state: RecordState) -> None: ...
+
+    async def keys(self, source: str) -> Sequence[RecordKey]:
+        """Every Record of this Source the store holds state for, in any order."""
+        ...
+
+    async def delete(self, key: RecordKey) -> None:
+        """Forget this Record. Deleting a Record with no state does nothing."""
+        ...

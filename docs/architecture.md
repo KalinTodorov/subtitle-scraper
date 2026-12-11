@@ -31,11 +31,27 @@ Terms in **bold** are defined in [GLOSSARY.md](../GLOSSARY.md). Decisions are re
  search(query) ─▶ Embedder.embed_query ─▶ first Sink that is Searchable ─▶ ranked SearchHits
 ```
 
-An **Ingestion Run** (`Pipeline.run()`) takes every **Record** of every **Source** through
-these stages one at a time. Before loading a Record's payload it asks the StateStore what it
-remembers: a Record that is done and whose **Fingerprint** has not changed is skipped, so it
-is neither downloaded nor extracted. A Record without a Fingerprint is always processed. The
-run's `RunSummary` counts the Records seen, how many were skipped, and the Chunks written.
+An **Ingestion Run** (`Pipeline.run()`) brings every Sink in line with every **Source**,
+taking each **Record** only as far as it needs to go:
+
+1. **Fingerprint unchanged** → skipped. Before loading a Record's payload the Pipeline asks
+   the StateStore what it remembers; a Record that is done with the same **Fingerprint** is
+   neither downloaded nor extracted. A Record without a Fingerprint never skips here.
+2. **Content Hash unchanged** → the payload is loaded and extracted, but if the **Content
+   Hash** matches the stored one (a file touched but not edited, say), nothing is chunked or
+   embedded. Only the new Fingerprint is stored, so the next run skips at step 1.
+3. **Content changed** (or new) → chunked, embedded, and every Sink's `replace(key, chunks)`
+   swaps all of the Record's Chunks for the new ones. Chunks are never patched one by one, so
+   no stale or duplicate Chunks survive an edit.
+4. **Gone from the Source** → removed. Once a Source's fetch has run to the end, every Record
+   of that Source the StateStore knows but the fetch did not yield is removed from every Sink
+   (`replace(key, [])`) and then from the StateStore (ADR 0006). A fetch that fails raises
+   before this step, so an unreachable Source never empties the Sinks.
+
+The run's `RunSummary` counts the Records seen, how many were skipped, how many had the same
+Content, how many were removed, and the Chunks written. Each Connector must name a different
+Source, or one's removal step would delete the other's Records; the Pipeline refuses two
+Connectors with the same `source`.
 `Pipeline.search()` embeds a query and asks the first `Searchable` **Sink** for the nearest
 **Chunks**.
 
@@ -83,13 +99,13 @@ Pipeline offers `run_sync()` and `search_sync()` for callers without an event lo
 
 | Protocol | Role | Skeleton implementation |
 |---|---|---|
-| `Connector` | `fetch()` yields Records from a Source; `load(record)` returns its payload bytes. | `FileConnector`: one Record per file, source id = relative path, Fingerprint = modification time + size |
+| `Connector` | `source` names its Source; `fetch()` yields that Source's Records; `load(record)` returns a payload's bytes. | `FileConnector`: one Record per file, source id = relative path, Fingerprint = modification time + size |
 | `Extractor` | `extract(record, payload)` → Content. | `TextExtractor`: one section spanning the decoded text |
 | `Chunker` | `chunk(record, content)` → Chunks. | `FixedSizeChunker`: character windows with overlap |
 | `Embedder` | `identity`, `embed_documents(texts)`, `embed_query(text)`. | `FakeEmbedder`: hashed bag-of-words, deterministic |
 | `Sink` | `replace(key, chunks)`: idempotent "replace everything for this Record". | `MemorySink` |
 | `Searchable` | `search(vector, k)`: a Sink that can answer vector queries. | `MemorySink` |
-| `StateStore` | `get(key)` / `put(state)`. | `MemoryStateStore`; `SqliteStateStore` keeps state in a file between runs |
+| `StateStore` | `get(key)` / `put(state)`; `keys(source)` lists a Source's Records; `delete(key)` forgets one. | `MemoryStateStore`; `SqliteStateStore` keeps state in a file between runs |
 
 ### BaseComponent (`core/base.py`)
 
@@ -167,12 +183,12 @@ manager (as the Pipeline does) and closes it afterwards. Checks run their async 
 
 | Contract | Override | What it checks |
 |---|---|---|
-| `ConnectorContract` | `connector` (a Source with at least one Record) | Records have non-empty, unique keys; Fingerprints are stable across two fetches; every Record loads as bytes; it closes after a partial fetch and opens again cleanly |
+| `ConnectorContract` | `connector` (a Source with at least one Record) | Records have non-empty, unique keys and carry the Connector's `source`; Fingerprints are stable across two fetches; every Record loads as bytes; it closes after a partial fetch and opens again cleanly |
 | `ExtractorContract` | `extractor`, `payload` (sample bytes); optionally `record` | the payload gives non-blank Content; the same payload gives the same Content Hash; section offsets span exactly their text; sections are in order without overlap |
 | `ChunkerContract` | `chunker`, `max_chunk_size`; optionally `record`, `content` | every Chunk carries its Record's key and ordinals 0..n-1; each Chunk's Position lies in one section whose text at those offsets is the Chunk's text; no empty Chunks; no Chunk over `max_chunk_size`; blank Content gives none |
 | `EmbedderContract` | `embedder`; optionally `tolerance` | vectors have `identity.dimensions`; a batch gives one vector per text, in order; an empty batch gives none |
 | `SinkContract` | `sink`; optionally `dimensions` | replacing a Record twice leaves one copy of its Chunks; replacing with fewer (or no) Chunks removes the rest; other Records are untouched; if `Searchable`, search returns at most `k` hits, best first |
-| `StateStoreContract` | `state_store` | put then get round-trips; an unknown Record has no state; a later put wins; the same source id in two Sources stays apart |
+| `StateStoreContract` | `state_store` | put then get round-trips; an unknown Record has no state; a later put wins; the same source id in two Sources stays apart; `keys` lists one Source's Records only; a deleted Record is gone and deleting an unknown one is no error |
 
 A few rules the checks assume:
 

@@ -44,7 +44,10 @@ class MemorySink(BaseComponent[MemorySinkConfig]):
             self._dirty = False
 
     async def replace(self, key: RecordKey, chunks: Sequence[EmbeddedChunk]) -> None:
-        self._chunks[str(key)] = list(chunks)
+        if chunks:
+            self._chunks[str(key)] = list(chunks)
+        else:
+            self._chunks.pop(str(key), None)  # a removed Record leaves nothing behind
         self._dirty = True
 
     async def search(self, vector: Sequence[float], k: int) -> Sequence[SearchHit]:

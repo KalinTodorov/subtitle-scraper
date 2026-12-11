@@ -66,4 +66,6 @@ def test_second_ingest_reports_unchanged_records_as_skipped(
     assert "0 skipped" in capsys.readouterr().out
 
     assert main(["ingest", "--config", str(config_file)]) == 0
-    assert "3 records: 0 ingested, 3 skipped (unchanged)" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "3 records: 0 ingested, 3 skipped (unchanged)" in out
+    assert "0 removed" in out

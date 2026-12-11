@@ -49,7 +49,7 @@ A destination that holds indexed **Chunks** or the relationships between Records
 _Avoid_: index (one kind of Sink), store, target
 
 **Ingestion Run**:
-One execution that reads **Records** from one or more **Sources** and brings the indexes in line with them. Unchanged Records are skipped, and changed Records are replaced whole.
+One execution that reads **Records** from one or more **Sources** and brings the indexes in line with them. Unchanged Records are skipped, changed Records are replaced whole, and Records gone from their Source are removed.
 _Avoid_: job, sync, import
 
 **Failed Record**:

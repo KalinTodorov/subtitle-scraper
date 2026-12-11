@@ -44,7 +44,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         summary = pipeline.run_sync()
         print(
             f"{summary.records} records: {summary.ingested} ingested, {summary.skipped} skipped"
-            f" (unchanged), {summary.chunks} chunks written."
+            f" (unchanged), {summary.same_content} with the same content (not re-embedded);"
+            f" {summary.removed} removed (gone from their Source); {summary.chunks} chunks"
+            " written."
         )
         return 0
 

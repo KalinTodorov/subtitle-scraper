@@ -45,20 +45,46 @@ class ForgetfulStateStore:
     async def put(self, state: RecordState) -> None:
         pass
 
+    async def keys(self, source: str) -> Sequence[RecordKey]:
+        return []
+
+    async def delete(self, key: RecordKey) -> None:
+        pass
+
 
 def test_state_store_contract_catches_a_store_that_forgets() -> None:
     with pytest.raises(AssertionError):
         StateStoreContract().test_put_state_can_be_read_back(ForgetfulStateStore())
 
 
-class FirstWriteWinsStateStore:
-    """Ignores every put after the first one for a key."""
+class DictStateStore:
+    """A correct in-memory StateStore that the broken ones below each bend one way."""
 
     def __init__(self) -> None:
         self._states: dict[RecordKey, RecordState] = {}
 
     async def get(self, key: RecordKey) -> RecordState | None:
         return self._states.get(key)
+
+    async def put(self, state: RecordState) -> None:
+        self._states[state.key] = state
+
+    async def keys(self, source: str) -> Sequence[RecordKey]:
+        return [key for key in self._states if key.source == source]
+
+    async def delete(self, key: RecordKey) -> None:
+        self._states.pop(key, None)
+
+
+def test_state_store_contract_accepts_the_well_behaved_fake() -> None:
+    contract = StateStoreContract()
+    contract.test_put_state_can_be_read_back(DictStateStore())
+    contract.test_keys_lists_every_record_of_one_source(DictStateStore())
+    contract.test_deleted_record_is_gone(DictStateStore())
+
+
+class FirstWriteWinsStateStore(DictStateStore):
+    """Ignores every put after the first one for a key."""
 
     async def put(self, state: RecordState) -> None:
         self._states.setdefault(state.key, state)
@@ -69,7 +95,7 @@ def test_state_store_contract_catches_a_store_that_never_overwrites() -> None:
         StateStoreContract().test_later_put_replaces_earlier_state(FirstWriteWinsStateStore())
 
 
-class SourceIdOnlyStateStore:
+class SourceIdOnlyStateStore(ForgetfulStateStore):
     """Keys states by source id alone, so two Sources with the same id collide."""
 
     def __init__(self) -> None:
@@ -88,6 +114,30 @@ def test_state_store_contract_catches_keys_that_ignore_the_source() -> None:
         StateStoreContract().test_records_from_different_sources_are_kept_apart(
             SourceIdOnlyStateStore()
         )
+
+
+class EverySourceStateStore(DictStateStore):
+    """Lists the keys of every Source, whichever one was asked for."""
+
+    async def keys(self, source: str) -> Sequence[RecordKey]:
+        return list(self._states)
+
+
+def test_state_store_contract_catches_keys_from_other_sources() -> None:
+    with pytest.raises(AssertionError):
+        StateStoreContract().test_keys_lists_every_record_of_one_source(EverySourceStateStore())
+
+
+class UndeletableStateStore(DictStateStore):
+    """Accepts every delete and keeps the state anyway."""
+
+    async def delete(self, key: RecordKey) -> None:
+        pass
+
+
+def test_state_store_contract_catches_a_delete_that_keeps_the_state() -> None:
+    with pytest.raises(AssertionError):
+        StateStoreContract().test_deleted_record_is_gone(UndeletableStateStore())
 
 
 class InventiveStateStore(ForgetfulStateStore):
@@ -370,8 +420,10 @@ class ListConnector:
         unstable: bool = False,
         unloadable: bool = False,
         single_use: bool = False,
+        foreign: bool = False,
     ) -> None:
         self.blank_id, self.duplicate, self.unstable = blank_id, duplicate, unstable
+        self.foreign = foreign
         self.unloadable, self.single_use = unloadable, single_use
         self.fetches = self.opens = 0
 
@@ -384,12 +436,16 @@ class ListConnector:
     async def __aexit__(self, *exc_info: object) -> None:
         pass
 
+    @property
+    def source(self) -> str:
+        return "list"
+
     async def fetch(self) -> AsyncIterator[Record]:
         self.fetches += 1
         for n in range(3):
             source_id = "" if self.blank_id else ("same" if self.duplicate else f"item-{n}")
             yield Record(
-                key=RecordKey(source="list", source_id=source_id),
+                key=RecordKey(source="other" if self.foreign else "list", source_id=source_id),
                 content_ref=f"mem://{n}",
                 mime_type="text/plain",
                 fingerprint=f"fp-{self.fetches}" if self.unstable else f"fp-{n}",
@@ -405,9 +461,15 @@ class ListConnector:
 def test_connector_contract_accepts_the_well_behaved_fake() -> None:
     contract = ConnectorContract()
     contract.test_records_have_unique_non_empty_keys(ListConnector())
+    contract.test_records_carry_the_connectors_source(ListConnector())
     contract.test_fingerprints_are_stable_across_fetches(ListConnector())
     contract.test_every_record_loads(ListConnector())
     contract.test_reopens_cleanly_after_a_partial_fetch(ListConnector())
+
+
+def test_connector_contract_catches_records_of_another_source() -> None:
+    with pytest.raises(AssertionError):
+        ConnectorContract().test_records_carry_the_connectors_source(ListConnector(foreign=True))
 
 
 def test_connector_contract_catches_a_blank_source_id() -> None:

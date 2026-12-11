@@ -99,6 +99,12 @@ class ConnectorContract:
         keys = [record.key for record in records]
         assert len(set(keys)) == len(keys), "two Records share a key"
 
+    def test_records_carry_the_connectors_source(self, connector: Connector) -> None:
+        """The Pipeline removes a Source's vanished Records by this name, so it must match."""
+        for record in run(_fetch_all(connector)):
+            foreign = f"{record.key} does not belong to Source {connector.source!r}"
+            assert record.key.source == connector.source, foreign
+
     def test_fingerprints_are_stable_across_fetches(self, connector: Connector) -> None:
         async def check() -> None:
             async with opened(connector) as c:
@@ -522,6 +528,32 @@ class StateStoreContract:
                 await store.put(_state(key, content_hash="old"))
                 await store.put(_state(key, content_hash="new"))
                 assert await store.get(key) == _state(key, content_hash="new")
+
+        run(check())
+
+    def test_keys_lists_every_record_of_one_source(self, state_store: StateStore) -> None:
+        async def check() -> None:
+            async with opened(state_store) as store:
+                first, second = make_record("one").key, make_record("two").key
+                elsewhere = make_record("one", source="elsewhere").key
+                for key in (first, second, elsewhere):
+                    await store.put(_state(key))
+                assert sorted(await store.keys(first.source), key=str) == [first, second]
+                assert list(await store.keys("no-such-source")) == []
+
+        run(check())
+
+    def test_deleted_record_is_gone(self, state_store: StateStore) -> None:
+        async def check() -> None:
+            async with opened(state_store) as store:
+                gone, kept = make_record("gone").key, make_record("kept").key
+                await store.put(_state(gone))
+                await store.put(_state(kept))
+                await store.delete(gone)
+                await store.delete(make_record("never-put").key)  # not an error
+                assert await store.get(gone) is None
+                assert await store.get(kept) == _state(kept)
+                assert list(await store.keys(gone.source)) == [kept]
 
         run(check())
 

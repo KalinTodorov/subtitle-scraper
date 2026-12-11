@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from libai.core import BaseComponent, ComponentConfig, RecordKey, RecordState
 
 
@@ -19,3 +21,9 @@ class MemoryStateStore(BaseComponent[MemoryStateStoreConfig]):
 
     async def put(self, state: RecordState) -> None:
         self._states[state.key] = state
+
+    async def keys(self, source: str) -> Sequence[RecordKey]:
+        return [key for key in self._states if key.source == source]
+
+    async def delete(self, key: RecordKey) -> None:
+        self._states.pop(key, None)
