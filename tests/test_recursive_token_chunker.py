@@ -90,3 +90,13 @@ async def test_no_chunk_is_ever_over_the_token_limit() -> None:
     assert {f"word{n}" for n in range(300)} <= {
         word.strip(".") for c in chunks for word in c.text.split()
     }, "every word lands in some Chunk"
+
+
+async def test_overlap_reaches_into_a_paragraph_that_fit_whole() -> None:
+    text = "a1 b2 c3 d4.\n\ne5 f6 g7 h8.\n\ni9 j10"
+    assert await chunk(text, max_tokens=4, overlap=2) == [
+        "a1 b2 c3 d4.",
+        "c3 d4.\n\ne5 f6",
+        "e5 f6 g7 h8.",
+        "g7 h8.\n\ni9 j10",
+    ]

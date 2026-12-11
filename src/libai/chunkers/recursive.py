@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 
 from pydantic import Field, PositiveInt, model_validator
 
@@ -34,8 +34,12 @@ class RecursiveTokenChunker(BaseComponent[RecursiveTokenChunkerConfig]):
     default), and any piece still too long at the next one (lines, sentences,
     words). Text with no separator left is cut at the longest prefix that fits.
     The pieces are then merged back, in order, into the largest Chunks that fit.
-    With `overlap`, a Chunk starts with the last pieces of the one before, as
-    long as they hold no more than `overlap` tokens.
+
+    With `overlap`, each Chunk after the first starts with the tail of the one
+    before: the longest tail, beginning just after a separator, that holds no
+    more than `overlap` tokens. Pieces are split to fit `max_tokens - overlap`,
+    so that the overlap and the next piece always fit together. Text with no
+    separator in the tail gets no overlap.
 
     Chunks never cross a section boundary. Each Chunk's text is exactly the
     section text at its Position, without surrounding whitespace, and it is that
@@ -50,7 +54,8 @@ class RecursiveTokenChunker(BaseComponent[RecursiveTokenChunkerConfig]):
         chunks: list[Chunk] = []
         for section in content.sections:
             base = section.position.start or 0
-            for start, end in _Cutter(self, section.text).windows():
+            cutter = _Cutter(section.text, self.config, self.tokenizer.count_tokens)
+            for start, end in cutter.windows():
                 chunks.append(
                     Chunk(
                         key=record.key,
@@ -67,12 +72,16 @@ class RecursiveTokenChunker(BaseComponent[RecursiveTokenChunkerConfig]):
 class _Cutter:
     """Cuts one section's text into windows: the split and merge steps share its state."""
 
-    def __init__(self, chunker: RecursiveTokenChunker, text: str) -> None:
+    def __init__(
+        self, text: str, config: RecursiveTokenChunkerConfig, count: Callable[[str], int]
+    ) -> None:
         self.text = text
-        self.count = chunker.tokenizer.count_tokens
-        self.max_tokens = chunker.config.max_tokens
-        self.overlap = chunker.config.overlap
-        self.separators = chunker.config.separators
+        self.count = count
+        self.max_tokens = config.max_tokens
+        self.overlap = config.overlap
+        self.separators = config.separators
+        #: How large a piece may be, leaving room for an overlap in front of it.
+        self.piece_tokens = config.max_tokens - config.overlap
 
     def windows(self) -> list[Span]:
         return self._merge(self._split((0, len(self.text)), level=0))
@@ -92,9 +101,12 @@ class _Cutter:
     def _fits(self, span: Span) -> bool:
         return self._tokens(span) <= self.max_tokens
 
+    def _piece_fits(self, span: Span) -> bool:
+        return self._tokens(span) <= self.piece_tokens
+
     def _split(self, span: Span, level: int) -> list[Span]:
-        """Contiguous pieces covering `span`, each of which fits."""
-        if self._fits(span):
+        """Contiguous pieces covering `span`, each of at most `piece_tokens` tokens."""
+        if self._piece_fits(span):
             return [span]
         if level == len(self.separators):
             return self._cut(span)
@@ -106,9 +118,10 @@ class _Cutter:
     def _split_on(self, span: Span, separator: str) -> Iterator[Span]:
         """Pieces ending just after each separator, so together they cover `span`."""
         position, end = span
-        while (found := self.text.find(separator, position, end)) != -1:
-            yield position, found + len(separator)
-            position = found + len(separator)
+        for found in _occurrences(self.text, separator, position, end):
+            if found >= position:  # skip occurrences overlapping the one just cut at
+                yield position, found + len(separator)
+                position = found + len(separator)
         if position < end:
             yield position, end
 
@@ -117,14 +130,15 @@ class _Cutter:
         start, end = span
         pieces: list[Span] = []
         while start < end:
-            if not self._fits((start, start + 1)):
+            if not self._piece_fits((start, start + 1)):
                 raise ChunkingError(
-                    f"{self.text[start]!r} alone is over max_tokens={self.max_tokens}"
+                    f"{self.text[start]!r} alone is over {self.piece_tokens} tokens"
+                    f" (max_tokens - overlap)"
                 )
             low, high = start + 1, end  # the prefix ending at `low` fits
             while low < high:
                 middle = (low + high + 1) // 2
-                if self._fits((start, middle)):
+                if self._piece_fits((start, middle)):
                     low = middle
                 else:
                     high = middle - 1
@@ -135,24 +149,45 @@ class _Cutter:
     def _merge(self, pieces: list[Span]) -> list[Span]:
         """Join consecutive pieces into the largest windows that fit, with overlap."""
         windows: list[Span] = []
-        first = 0
+        start, first = pieces[0][0], 0  # the window runs from `start` to the end of a piece
         while first < len(pieces):
-            after = first + 1  # the window is pieces[first:after]
-            while after < len(pieces) and self._fits((pieces[first][0], pieces[after][1])):
+            after = first + 1  # the window ends where pieces[after - 1] ends
+            while after < len(pieces) and self._fits((start, pieces[after][1])):
                 after += 1
-            start, end = self._trim((pieces[first][0], pieces[after - 1][1]))
-            if start < end:
-                windows.append((start, end))
+            end = pieces[after - 1][1]
+            trimmed = self._trim((start, end))
+            if trimmed[0] < trimmed[1]:
+                windows.append(trimmed)
             if after == len(pieces):
                 break
-            # Start the next window with this one's last pieces, while they hold no more
-            # than `overlap` tokens and still leave room for the next new piece.
-            next_first = after
-            while (
-                next_first - 1 > first
-                and self._tokens((pieces[next_first - 1][0], pieces[after - 1][1])) <= self.overlap
-                and self._fits((pieces[next_first - 1][0], pieces[after][1]))
-            ):
-                next_first -= 1
-            first = next_first
+            start, first = self._overlap_start(start, end, pieces[after][1]), after
         return windows
+
+    def _overlap_start(self, start: int, end: int, next_end: int) -> int:
+        """Where the next window starts: the earliest separator boundary in this window
+        whose tail holds at most `overlap` tokens and fits with the next piece, or `end`."""
+        if not self.overlap:
+            return end
+        boundaries = sorted(
+            {
+                found + len(separator)
+                for separator in self.separators
+                for found in _occurrences(self.text, separator, start, end)
+                if start < found + len(separator) < end
+            },
+            reverse=True,
+        )
+        best = end
+        for boundary in boundaries:
+            if self._tokens((boundary, end)) > self.overlap:
+                break
+            if self._fits((boundary, next_end)):
+                best = boundary
+        return best
+
+
+def _occurrences(text: str, separator: str, start: int, end: int) -> Iterator[int]:
+    found = text.find(separator, start, end)
+    while found != -1:
+        yield found
+        found = text.find(separator, found + 1, end)

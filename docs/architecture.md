@@ -147,7 +147,7 @@ Pipeline offers `run_sync()`, `runs_sync()` and `search_sync()` for callers with
 | `Extractor` | `extract(record, payload)` → Content. | `TextExtractor`: one section spanning the decoded text; `PdfExtractor` (pypdfium2) and the optional `PyMuPdfExtractor`: one section per page, with its page in its Position; `ExtractorRouter`: hands each Record to an extractor chosen by MIME type |
 | `Chunker` | `chunk(record, content)` → Chunks. | `FixedSizeChunker`: character windows with overlap; `RecursiveTokenChunker`: at most `max_tokens` tokens, cut at paragraphs, then lines, sentences, words; `WholeRecordChunker`: one Chunk per section, so a short Record is one Chunk; `ChunkerRouter`: hands each Record to a chunker chosen by MIME type |
 | `Embedder` | `identity`, `embed_documents(texts)`, `embed_query(text)`. | `FakeEmbedder`: hashed bag-of-words, deterministic |
-| `Tokenizer` | `count_tokens(text)`: an Embedder that can count its own tokens, so token chunkers size Chunks to fit its model. Synchronous, unlike the stage methods: it is CPU-bound and called many times per Record. | `FakeEmbedder` (one token per word) |
+| `Tokenizer` | `count_tokens(text)`: an Embedder that can count its own tokens, so token chunkers size Chunks to fit its model. Synchronous, unlike the stage methods: it is CPU-bound and called many times per Record (ADR 0008). | `FakeEmbedder` (one token per word) |
 | `Sink` | `replace(key, chunks)`: idempotent "replace everything for this Record". | `MemorySink` |
 | `Searchable` | `search(vector, k)`: a Sink that can answer vector queries. | `MemorySink` |
 | `Observer` | `notify(event)`: hears every event of a run, in order. | `RunReport`; the CLI's progress display |
@@ -187,7 +187,8 @@ longer holds.
 
 `build_pipeline()` looks up each `type` in that stage's `Registry`, validates the rest of the
 section against the component's typed config model (unknown keys are errors), and passes the
-config object to the component's constructor. This is the only place that names concrete
+config object to the component's constructor (for chunkers, to a factory that also takes the
+Embedder; see below). This is the only place that names concrete
 classes, so adding a component means writing the class and registering it here once.
 
 The `router` extractor's `routes` map a MIME type, or `type/*` for any subtype, to an
@@ -216,8 +217,13 @@ environment, or else from `.env` (read with pydantic-settings). A missing variab
    A component that needs an optional extra (`PyMuPdfExtractor`, say) imports it in its
    constructor, so a missing extra is a `ConfigError` when the Pipeline is built.
 2. Register both in `config.py`, for example `SINKS.register("pgvector", PgVectorConfig, PgVectorSink)`.
+   Chunkers are the exception: they are built in two steps, so a token chunker can count with
+   the Embedder's tokenizer. A chunker registers a function from its config to a
+   `ChunkerFactory` (a function from the Embedder to the chunker):
+   `CHUNKERS.register("mine", MyConfig, lambda config: lambda embedder: MyChunker(config))`,
+   or, for one whose constructor takes `(config, tokenizer)`,
+   `CHUNKERS.register("mine", MyConfig, _token_chunker("mine", MyChunker))`.
 3. Use it in YAML by its `type:` name.
-
 4. Prove it with the stage's **contract suite** (below).
 
 ### Contract suites (`libai.testing`)

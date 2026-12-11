@@ -151,12 +151,11 @@ def _build_fixed(config: FixedSizeChunkerConfig) -> ChunkerFactory:
     return lambda embedder: FixedSizeChunker(config)
 
 
-def _build_recursive(config: RecursiveTokenChunkerConfig) -> ChunkerFactory:
-    return lambda embedder: RecursiveTokenChunker(config, _tokenizer(embedder, "recursive"))
-
-
-def _build_whole(config: WholeRecordChunkerConfig) -> ChunkerFactory:
-    return lambda embedder: WholeRecordChunker(config, _tokenizer(embedder, "whole"))
+def _token_chunker[C: ComponentConfig](
+    name: str, chunker: Callable[[C, Tokenizer], Chunker]
+) -> Callable[[C], ChunkerFactory]:
+    """A builder for a chunker that counts with the Embedder's tokenizer."""
+    return lambda config: lambda embedder: chunker(config, _tokenizer(embedder, name))
 
 
 CONNECTORS.register("files", FileConnectorConfig, FileConnector)
@@ -165,8 +164,12 @@ EXTRACTORS.register("pdf", PdfExtractorConfig, PdfExtractor)
 EXTRACTORS.register("pymupdf", PyMuPdfExtractorConfig, PyMuPdfExtractor)
 EXTRACTORS.register("router", ExtractorRouterConfig, _build_router)
 CHUNKERS.register("fixed", FixedSizeChunkerConfig, _build_fixed)
-CHUNKERS.register("recursive", RecursiveTokenChunkerConfig, _build_recursive)
-CHUNKERS.register("whole", WholeRecordChunkerConfig, _build_whole)
+CHUNKERS.register(
+    "recursive",
+    RecursiveTokenChunkerConfig,
+    _token_chunker("recursive", RecursiveTokenChunker),
+)
+CHUNKERS.register("whole", WholeRecordChunkerConfig, _token_chunker("whole", WholeRecordChunker))
 CHUNKERS.register("router", ChunkerRouterConfig, _build_chunker_router)
 EMBEDDERS.register("fake", FakeEmbedderConfig, FakeEmbedder)
 SINKS.register("memory", MemorySinkConfig, MemorySink)
