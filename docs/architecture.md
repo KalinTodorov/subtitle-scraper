@@ -45,6 +45,7 @@ libai/
   pipeline.py   orchestration                                    ← depends on core only
   config.py     composition root: YAML → wired Pipeline          ← the only module naming concrete classes
   cli.py        `libai ingest` / `libai search`                  ← uses the public API
+  testing/      contract test suites, one per Protocol           ← depends on core (and pytest)
 ```
 
 **The dependency rule:** dependencies point inward, towards `core`. `core` imports nothing
@@ -159,11 +160,22 @@ manager (as the Pipeline does) and closes it afterwards. Checks run their async 
 | Contract | Override | What it checks |
 |---|---|---|
 | `ConnectorContract` | `connector` (a Source with at least one Record) | Records have non-empty, unique keys; Fingerprints are stable across two fetches; every Record loads as bytes; it closes after a partial fetch and opens again cleanly |
-| `ExtractorContract` | `extractor`, `payload` (sample bytes); optionally `record` | some text comes out; the same payload gives the same Content Hash; section offsets span exactly their text; sections are in order without overlap |
+| `ExtractorContract` | `extractor`, `payload` (sample bytes); optionally `record` | the payload gives non-blank Content; the same payload gives the same Content Hash; section offsets span exactly their text; sections are in order without overlap |
 | `ChunkerContract` | `chunker`, `max_chunk_size`; optionally `record`, `content` | every Chunk carries its Record's key and ordinals 0..n-1; each Chunk's Position lies in one section whose text at those offsets is the Chunk's text; no empty Chunks; no Chunk over `max_chunk_size`; blank Content gives none |
 | `EmbedderContract` | `embedder`; optionally `tolerance` | vectors have `identity.dimensions`; a batch gives one vector per text, in order; an empty batch gives none |
 | `SinkContract` | `sink`; optionally `dimensions` | replacing a Record twice leaves one copy of its Chunks; replacing with fewer (or no) Chunks removes the rest; other Records are untouched; if `Searchable`, search returns at most `k` hits, best first |
 | `StateStoreContract` | `state_store` | put then get round-trips; an unknown Record has no state; a later put wins; the same source id in two Sources stays apart |
+
+A few rules the checks assume:
+
+- **Fingerprints.** A Connector whose Records carry no Fingerprint (`None`) passes the
+  stability check trivially; it opts out of skipping unchanged Records.
+- **Closing.** The Connector check can only see what the Protocol exposes: that a component
+  stops mid-fetch, closes and opens again. Leaked handles need an implementation's own tests.
+- **Offsets** are character offsets into the whole Record, not into a page, so sections and
+  Chunks from different pages never overlap.
+- **Isolation.** Every check writes the same keys, so a fixture for a persistent component
+  (a database Sink or StateStore) must hand each check an empty one.
 
 `SinkContract` reads back what a Sink holds through `Searchable.search`. A Sink that cannot
 search (a graph Sink, say) overrides `stored_chunks()` instead, and the search checks are

@@ -121,7 +121,7 @@ def test_sink_contract_catches_a_sink_that_appends_on_replace() -> None:
 
 
 class ForgetEverythingSink(AppendingSink):
-    """Treats each replace as a reset of the whole index."""
+    """Treats each replace as a reset of everything the Sink holds."""
 
     async def replace(self, key: RecordKey, chunks: Sequence[EmbeddedChunk]) -> None:
         self.items = list(chunks)
@@ -354,7 +354,7 @@ def test_extractor_contract_catches_overlapping_sections() -> None:
 
 def test_extractor_contract_catches_extraction_that_finds_no_text() -> None:
     with pytest.raises(AssertionError):
-        ExtractorContract().test_payload_gives_some_text(
+        ExtractorContract().test_payload_gives_non_blank_content(
             LineExtractor(blank=True), ExtractorContract.sample_record(), PAYLOAD
         )
 
@@ -387,7 +387,7 @@ class ListConnector:
     async def fetch(self) -> AsyncIterator[Record]:
         self.fetches += 1
         for n in range(3):
-            source_id = "" if self.blank_id else ("same" if self.duplicate else f"doc-{n}")
+            source_id = "" if self.blank_id else ("same" if self.duplicate else f"item-{n}")
             yield Record(
                 key=RecordKey(source="list", source_id=source_id),
                 content_ref=f"mem://{n}",

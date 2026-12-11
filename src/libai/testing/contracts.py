@@ -63,7 +63,7 @@ async def opened[C](component: C) -> AsyncIterator[C]:
         yield component
 
 
-def make_record(source_id: str = "doc-1", source: str = "contract") -> Record:
+def make_record(source_id: str = "record-1", source: str = "contract") -> Record:
     """A Record for checks that need one but do not care where it came from."""
     return Record(
         key=RecordKey(source=source, source_id=source_id),
@@ -162,7 +162,7 @@ class ExtractorContract:
     def sample_record() -> Record:
         return make_record("sample")
 
-    def test_payload_gives_some_text(
+    def test_payload_gives_non_blank_content(
         self, extractor: Extractor, record: Record, payload: bytes
     ) -> None:
         content = _extract(extractor, record, payload)
