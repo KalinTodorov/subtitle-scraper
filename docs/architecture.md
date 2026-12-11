@@ -144,7 +144,7 @@ Pipeline offers `run_sync()`, `runs_sync()` and `search_sync()` for callers with
 | Protocol | Role | Skeleton implementation |
 |---|---|---|
 | `Connector` | `source` names its Source; `fetch()` yields that Source's Records; `load(record)` returns a payload's bytes. | `FileConnector`: one Record per file, source id = relative path, Fingerprint = modification time + size |
-| `Extractor` | `extract(record, payload)` → Content. | `TextExtractor`: one section spanning the decoded text |
+| `Extractor` | `extract(record, payload)` → Content. | `TextExtractor`: one section spanning the decoded text; `PdfExtractor` (pypdfium2) and the optional `PyMuPdfExtractor`: one section per page, with its page in its Position; `ExtractorRouter`: hands each Record to an extractor chosen by MIME type |
 | `Chunker` | `chunk(record, content)` → Chunks. | `FixedSizeChunker`: character windows with overlap |
 | `Embedder` | `identity`, `embed_documents(texts)`, `embed_query(text)`. | `FakeEmbedder`: hashed bag-of-words, deterministic |
 | `Sink` | `replace(key, chunks)`: idempotent "replace everything for this Record". | `MemorySink` |
@@ -172,7 +172,7 @@ component:
 
 ```yaml
 sources: [{type: files, name: local-docs, path: ./docs}]
-extractor: {type: text}
+extractor: {type: router, routes: {text/plain: {type: text}, application/pdf: {type: pdf}}}
 chunker: {type: fixed, size: 500, overlap: 50}
 embedder: {type: fake}
 sinks: [{type: memory, path: .libai/index.json}]
@@ -187,6 +187,11 @@ longer holds.
 section against the component's typed config model (unknown keys are errors), and passes the
 config object to the component's constructor. This is the only place that names concrete
 classes, so adding a component means writing the class and registering it here once.
+
+The `router` extractor's `routes` map a MIME type, or `type/*` for any subtype, to an
+extractor section of its own. A Record whose MIME type no route takes raises
+`ExtractionError`, so it becomes a Failed Record and the run goes on. The Pipeline opens only
+the router, so the router opens and closes the extractors it routes to.
 
 **Secrets** are never written in YAML. A value such as `${API_KEY}` is replaced from the
 environment, or else from `.env` (read with pydantic-settings). A missing variable is a

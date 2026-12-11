@@ -5,11 +5,15 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from pdfs import make_pdf
 
 from libai.chunkers.fixed import FixedSizeChunker, FixedSizeChunkerConfig
 from libai.connectors.files import FileConnector, FileConnectorConfig
-from libai.core import Chunker, Connector, Embedder, Extractor, Sink, StateStore
+from libai.core import Chunker, Connector, Embedder, Extractor, Record, Sink, StateStore
 from libai.embedders.fake import FakeEmbedder, FakeEmbedderConfig
+from libai.extractors.pdf import PdfExtractor, PdfExtractorConfig
+from libai.extractors.pymupdf import PyMuPdfExtractor, PyMuPdfExtractorConfig
+from libai.extractors.router import ExtractorRouter
 from libai.extractors.text import TextExtractor, TextExtractorConfig
 from libai.sinks.memory import MemorySink, MemorySinkConfig
 from libai.state.memory import MemoryStateStore, MemoryStateStoreConfig
@@ -72,6 +76,45 @@ class TestTextExtractor(ExtractorContract):
     @pytest.fixture
     def payload(self) -> bytes:
         return "Boro rice harvest — up 12% in Sylhet.\nSecond line.\n".encode()
+
+
+class TestPdfExtractor(ExtractorContract):
+    @pytest.fixture
+    def extractor(self) -> Extractor:
+        return PdfExtractor(PdfExtractorConfig())
+
+    @pytest.fixture
+    def payload(self) -> bytes:
+        return make_pdf("Roads were rebuilt in 2019.", "", "Enrolment rose by a third.")
+
+
+class TestPyMuPdfExtractor(ExtractorContract):
+    @pytest.fixture
+    def extractor(self) -> Extractor:
+        return PyMuPdfExtractor(PyMuPdfExtractorConfig())
+
+    @pytest.fixture
+    def payload(self) -> bytes:
+        return make_pdf("Roads were rebuilt in 2019.", "", "Enrolment rose by a third.")
+
+
+class TestExtractorRouter(ExtractorContract):
+    @pytest.fixture
+    def extractor(self) -> Extractor:
+        return ExtractorRouter(
+            {
+                "text/plain": TextExtractor(TextExtractorConfig()),
+                "application/pdf": PyMuPdfExtractor(PyMuPdfExtractorConfig()),
+            }
+        )
+
+    @pytest.fixture
+    def record(self) -> Record:
+        return self.sample_record().model_copy(update={"mime_type": "application/pdf"})
+
+    @pytest.fixture
+    def payload(self) -> bytes:
+        return make_pdf("Roads were rebuilt in 2019.", "Enrolment rose by a third.")
 
 
 class TestFileConnector(ConnectorContract):

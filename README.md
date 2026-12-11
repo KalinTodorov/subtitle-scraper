@@ -13,6 +13,15 @@ uv run libai runs       # past Ingestion Runs, oldest first
 uv run libai search "travel time to the health post"
 ```
 
+## PDF extraction and licensing
+
+PDFs are read with [pypdfium2](https://github.com/pypdfium2-team/pypdfium2) (PDFium,
+Apache-2.0/BSD), a core dependency: `extractor: {type: pdf}`. An alternative extractor
+using [PyMuPDF](https://pymupdf.readthedocs.io/) is an optional extra,
+`pip install libai[pymupdf]`, then `{type: pymupdf}`. PyMuPDF is licensed under the
+**AGPL-3.0** (or a commercial licence from Artifex): software that ships with it, or offers
+it over a network, must be released under the AGPL too. That is why it is never required.
+
 ## Development
 
 ```sh

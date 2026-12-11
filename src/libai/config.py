@@ -33,6 +33,9 @@ from libai.core import (
     StateStore,
 )
 from libai.embedders.fake import FakeEmbedder, FakeEmbedderConfig
+from libai.extractors.pdf import PdfExtractor, PdfExtractorConfig
+from libai.extractors.pymupdf import PyMuPdfExtractor, PyMuPdfExtractorConfig
+from libai.extractors.router import ExtractorRouter
 from libai.extractors.text import TextExtractor, TextExtractorConfig
 from libai.pipeline import Pipeline
 from libai.sinks.memory import MemorySink, MemorySinkConfig
@@ -88,8 +91,22 @@ EMBEDDERS: Registry[Embedder] = Registry("embedder")
 SINKS: Registry[Sink] = Registry("sink")
 STATE_STORES: Registry[StateStore] = Registry("state")
 
+
+class ExtractorRouterConfig(ComponentConfig):
+    """`routes` maps a MIME type (or `type/*`) to the extractor section for it."""
+
+    routes: dict[str, dict[str, Any]] = Field(min_length=1)
+
+
+def _build_router(config: ExtractorRouterConfig) -> ExtractorRouter:
+    return ExtractorRouter({mime: EXTRACTORS.create(spec) for mime, spec in config.routes.items()})
+
+
 CONNECTORS.register("files", FileConnectorConfig, FileConnector)
 EXTRACTORS.register("text", TextExtractorConfig, TextExtractor)
+EXTRACTORS.register("pdf", PdfExtractorConfig, PdfExtractor)
+EXTRACTORS.register("pymupdf", PyMuPdfExtractorConfig, PyMuPdfExtractor)
+EXTRACTORS.register("router", ExtractorRouterConfig, _build_router)
 CHUNKERS.register("fixed", FixedSizeChunkerConfig, FixedSizeChunker)
 EMBEDDERS.register("fake", FakeEmbedderConfig, FakeEmbedder)
 SINKS.register("memory", MemorySinkConfig, MemorySink)
