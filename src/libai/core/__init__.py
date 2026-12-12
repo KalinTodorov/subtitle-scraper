@@ -22,6 +22,7 @@ from libai.core.events import (
     Stage,
 )
 from libai.core.models import (
+    SECTION_JOINER,
     Chunk,
     Content,
     EmbeddedChunk,
@@ -49,6 +50,7 @@ from libai.core.protocols import (
 
 __all__ = [
     "EVENT_ADAPTER",
+    "SECTION_JOINER",
     "BaseComponent",
     "Chunk",
     "Chunker",

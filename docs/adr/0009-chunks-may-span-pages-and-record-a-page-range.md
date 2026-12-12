@@ -16,4 +16,6 @@ Its text is the part of each section it spans, joined by `"\n"`: a page break re
 
 - A Chunk's text may hold a `"\n"` that is in no section. Where Records are contiguous (the PDF extractors), its text is not `record_text[start:end]`; it is rebuilt from the sections, as the contract does.
 - A Sink filtering "Chunks on page n" must match `page <= n <= page_end` (or `page == n` when `page_end` is None), not `page == n` alone (ticket 10).
+- The joiner is one constant, `libai.core.SECTION_JOINER`, used by both the chunker and the contract, so the two cannot drift apart.
+- A Chunk cannot span sections that have no offsets: the `PageAwareChunker` raises `ChunkingError` rather than make offsets up.
 - The RecursiveTokenChunker's cutter is now the shared `TokenCutter`, which both chunkers use.

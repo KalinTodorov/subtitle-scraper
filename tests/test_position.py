@@ -1,3 +1,7 @@
+"""Position: where a Chunk sits, including a range of pages."""
+
+from __future__ import annotations
+
 import pytest
 from pydantic import ValidationError
 

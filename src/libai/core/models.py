@@ -93,6 +93,11 @@ class Position(Frozen):
         return ", ".join(parts) or "whole record"
 
 
+#: What stands between the parts of two sections in a Chunk that spans them:
+#: a page break reads as a line break (ADR 0009).
+SECTION_JOINER = "\n"
+
+
 class Section(Frozen):
     """One ordered piece of Content, with its Position."""
 

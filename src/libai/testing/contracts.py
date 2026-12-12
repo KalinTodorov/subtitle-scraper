@@ -28,6 +28,7 @@ from typing import Any
 import pytest
 
 from libai.core import (
+    SECTION_JOINER,
     Chunk,
     Chunker,
     ChunksIndexed,
@@ -380,7 +381,7 @@ def _sections_hold(sections: Sequence[Section], chunk: Chunk) -> bool:
         offset = section.position.start
         assert offset is not None
         parts.append(section.text[max(start, offset) - offset : end - offset])
-    return "\n".join(parts) == chunk.text
+    return SECTION_JOINER.join(parts) == chunk.text
 
 
 _TEXTS = (

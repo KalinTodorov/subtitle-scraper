@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import pytest
+
 from libai.chunkers.page_aware import PageAwareChunker, PageAwareChunkerConfig
-from libai.core import Chunk, Position
+from libai.core import Chunk, ChunkingError, Content, Position, Section
 from libai.embedders.fake import FakeEmbedder, FakeEmbedderConfig
 from libai.extractors.pdf import content_from_pages
 from libai.testing.contracts import make_record
@@ -49,3 +51,16 @@ async def test_a_chunk_across_a_blank_page_records_the_whole_range() -> None:
 
 async def test_only_pages_left_blank_give_no_chunks() -> None:
     assert await chunk(["", "  \n "], max_tokens=20) == []
+
+
+async def test_a_chunk_across_sections_without_offsets_is_an_error() -> None:
+    # Without offsets there is no honest Position for a Chunk that spans sections.
+    pages = Content(
+        sections=(
+            Section(text="Roads were", position=Position(page=1)),
+            Section(text="rebuilt.", position=Position(page=2)),
+        )
+    )
+    chunker = PageAwareChunker(PageAwareChunkerConfig(max_tokens=20), WORDS)
+    with pytest.raises(ChunkingError, match="offsets"):
+        await chunker.chunk(RECORD, pages)
