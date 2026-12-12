@@ -324,6 +324,52 @@ def test_chunker_contract_catches_chunks_over_the_size_limit() -> None:
         )
 
 
+class SpanningChunker:
+    """One Chunk from the start of the first section to 20 characters into the last.
+
+    Its text is each section's part, joined by "\\n". Switches break one rule each.
+    """
+
+    def __init__(self, *, forget_page_end: bool = False, joiner: str = "\n") -> None:
+        self.forget_page_end, self.joiner = forget_page_end, joiner
+
+    async def chunk(self, record: Record, content: Content) -> Sequence[Chunk]:
+        *whole, last = content.sections
+        text = self.joiner.join([*(s.text for s in whole), last.text[:20]])
+        first = whole[0].position
+        position = Position(
+            start=first.start,
+            end=(last.position.start or 0) + 20,
+            page=first.page,
+            page_end=None if self.forget_page_end else last.position.page,
+        )
+        return [Chunk(key=record.key, ordinal=0, text=text, position=position)]
+
+
+def test_chunker_contract_accepts_a_chunk_spanning_pages_with_its_page_range() -> None:
+    ChunkerContract().test_chunk_positions_point_at_their_text(
+        SpanningChunker(), ChunkerContract.sample_record(), ChunkerContract.sample_content()
+    )
+
+
+def test_chunker_contract_catches_a_chunk_spanning_pages_without_its_page_range() -> None:
+    with pytest.raises(AssertionError):
+        ChunkerContract().test_chunk_positions_point_at_their_text(
+            SpanningChunker(forget_page_end=True),
+            ChunkerContract.sample_record(),
+            ChunkerContract.sample_content(),
+        )
+
+
+def test_chunker_contract_catches_a_spanning_chunk_whose_text_is_not_at_its_position() -> None:
+    with pytest.raises(AssertionError):
+        ChunkerContract().test_chunk_positions_point_at_their_text(
+            SpanningChunker(joiner=" "),
+            ChunkerContract.sample_record(),
+            ChunkerContract.sample_content(),
+        )
+
+
 class PlaceholderChunker:
     """Always returns one Chunk, even when there is nothing to cut."""
 

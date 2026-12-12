@@ -54,7 +54,7 @@ class RecursiveTokenChunker(BaseComponent[RecursiveTokenChunkerConfig]):
         chunks: list[Chunk] = []
         for section in content.sections:
             base = section.position.start or 0
-            cutter = _Cutter(section.text, self.config, self.tokenizer.count_tokens)
+            cutter = TokenCutter(section.text, self.config, self.tokenizer.count_tokens)
             for start, end in cutter.windows():
                 chunks.append(
                     Chunk(
@@ -69,8 +69,11 @@ class RecursiveTokenChunker(BaseComponent[RecursiveTokenChunkerConfig]):
         return chunks
 
 
-class _Cutter:
-    """Cuts one section's text into windows: the split and merge steps share its state."""
+class TokenCutter:
+    """Cuts one text into trimmed windows of at most `max_tokens`, with overlap.
+
+    Shared by the token chunkers. The split and merge steps share its state.
+    """
 
     def __init__(
         self, text: str, config: RecursiveTokenChunkerConfig, count: Callable[[str], int]

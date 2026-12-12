@@ -52,6 +52,28 @@ async def test_the_router_picks_a_chunker_by_mime_type_with_a_default() -> None:
     assert await chunk_texts(chunker, text, "text/plain") == ["alpha beta", "gamma"]
 
 
+async def test_a_router_sends_pdfs_to_the_page_aware_chunker() -> None:
+    chunker = {
+        "type": "router",
+        "routes": {"application/pdf": {"type": "page_aware", "max_tokens": 10}},
+        "default": {"type": "recursive", "max_tokens": 10},
+    }
+    pipeline = build_pipeline(config(chunker))
+    record = make_record("report.pdf").model_copy(update={"mime_type": "application/pdf"})
+    pages = Content(
+        sections=(
+            Section(text="Roads were", position=Position(start=0, end=10, page=1)),
+            Section(text="rebuilt.", position=Position(start=10, end=18, page=2)),
+        )
+    )
+
+    chunks = await pipeline.chunker.chunk(record, pages)
+
+    assert [(c.text, c.position.page, c.position.page_end) for c in chunks] == [
+        ("Roads were\nrebuilt.", 1, 2)
+    ]
+
+
 def test_overlap_must_be_smaller_than_max_tokens() -> None:
     with pytest.raises(ConfigError, match="overlap"):
         build_pipeline(config({"type": "recursive", "max_tokens": 4, "overlap": 4}))

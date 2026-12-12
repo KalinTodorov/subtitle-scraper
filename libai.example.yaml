@@ -16,7 +16,9 @@ chunker:
   overlap: 30
   # To pick a chunker per MIME type:
   #   type: router
-  #   routes: {text/csv: {type: whole, max_tokens: 200}}   # short Records stay whole
+  #   routes:
+  #     text/csv: {type: whole, max_tokens: 200}             # short Records stay whole
+  #     application/pdf: {type: page_aware, max_tokens: 200}  # Chunks may cross page breaks
   #   default: {type: recursive, max_tokens: 200, overlap: 30}
 embedder:
   type: fake                  # deterministic bag-of-words; no model download

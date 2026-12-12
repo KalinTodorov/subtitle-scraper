@@ -20,7 +20,7 @@ async context manager, as the Pipeline does, and closes it at the end.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Coroutine
+from collections.abc import AsyncIterator, Coroutine, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
@@ -298,9 +298,9 @@ class ChunkerContract:
         self, chunker: Chunker, record: Record, content: Content
     ) -> None:
         for chunk in _chunk(chunker, record, content):
-            assert any(_section_holds(section, chunk) for section in content.sections), (
-                f"Chunk {chunk.ordinal} at {chunk.position} is not the text "
-                f"{chunk.text!r} of any one section"
+            assert _content_holds(content, chunk), (
+                f"Chunk {chunk.ordinal} at {chunk.position} is not the text {chunk.text!r}"
+                " of one section, nor of the sections it spans joined by '\\n'"
             )
 
     def test_no_chunk_is_empty(self, chunker: Chunker, record: Record, content: Content) -> None:
@@ -328,16 +328,59 @@ def _chunk(chunker: Chunker, record: Record, content: Content) -> list[Chunk]:
     return run(go())
 
 
+def _content_holds(content: Content, chunk: Chunk) -> bool:
+    """True if the Chunk's text is what sits at its Position.
+
+    A Chunk usually lies inside one section. One that spans sections holds the
+    part of each section inside its `[start, end)`, joined by "\\n" (a page break
+    reads as a line break), and its Position runs from the first section's page
+    to the last one's.
+    """
+    return any(_section_holds(s, chunk) for s in content.sections) or _sections_hold(
+        content.sections, chunk
+    )
+
+
 def _section_holds(section: Section, chunk: Chunk) -> bool:
     """True if the Chunk's Position lies in this section and its text is what sits there."""
     at, of = chunk.position, section.position
-    if (at.page, at.row) != (of.page, of.row):
+    if (at.page, at.page_end, at.row) != (of.page, of.page_end, of.row):
         return False
     if at.start is None or at.end is None or of.start is None or of.end is None:
         return at.start is None and chunk.text in section.text
     if not of.start <= at.start <= at.end <= of.end:
         return False
     return section.text[at.start - of.start : at.end - of.start] == chunk.text
+
+
+def _sections_hold(sections: Sequence[Section], chunk: Chunk) -> bool:
+    """True if the Chunk spans two or more sections and is their parts joined by "\\n"."""
+    at = chunk.position
+    if at.start is None or at.end is None:
+        return False
+    start, end = at.start, at.end
+    spanned = [
+        s
+        for s in sections
+        if s.position.start is not None
+        and s.position.end is not None
+        and s.position.start < end
+        and start < s.position.end
+    ]
+    if len(spanned) < 2:
+        return False
+    first, last = spanned[0].position, spanned[-1].position
+    assert first.start is not None and last.end is not None
+    if not (first.start <= start and end <= last.end):
+        return False
+    if (at.page, at.page_end or at.page) != (first.page, last.page):
+        return False
+    parts = []
+    for section in spanned:
+        offset = section.position.start
+        assert offset is not None
+        parts.append(section.text[max(start, offset) - offset : end - offset])
+    return "\n".join(parts) == chunk.text
 
 
 _TEXTS = (

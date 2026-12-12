@@ -58,23 +58,33 @@ class Position(Frozen):
     """Where a Chunk or section sits inside its Record.
 
     Text uses character offsets `[start, end)`; Documents add a page, tables a
-    row. Fields that do not apply to a Record's kind stay None.
+    row. Fields that do not apply to a Record's kind stay None. A Chunk that
+    runs across pages keeps its first page in `page` and its last in `page_end`;
+    on a single page, `page_end` stays None.
     """
 
     start: int | None = None
     end: int | None = None
     page: int | None = None
+    page_end: int | None = None
     row: int | None = None
 
     @model_validator(mode="after")
-    def _offsets_are_ordered(self) -> Position:
+    def _ranges_are_ordered(self) -> Position:
         if self.start is not None and self.end is not None and self.end < self.start:
             raise ValueError(f"end ({self.end}) is before start ({self.start})")
+        if self.page_end is not None and (self.page is None or self.page_end <= self.page):
+            raise ValueError(
+                f"page_end ({self.page_end}) must come after page ({self.page});"
+                " a single page has no page_end"
+            )
         return self
 
     def __str__(self) -> str:
         parts: list[str] = []
-        if self.page is not None:
+        if self.page_end is not None:
+            parts.append(f"pages {self.page}-{self.page_end}")
+        elif self.page is not None:
             parts.append(f"page {self.page}")
         if self.row is not None:
             parts.append(f"row {self.row}")

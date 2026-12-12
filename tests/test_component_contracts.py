@@ -8,6 +8,7 @@ import pytest
 from pdfs import make_pdf
 
 from libai.chunkers.fixed import FixedSizeChunker, FixedSizeChunkerConfig
+from libai.chunkers.page_aware import PageAwareChunker, PageAwareChunkerConfig
 from libai.chunkers.recursive import RecursiveTokenChunker, RecursiveTokenChunkerConfig
 from libai.chunkers.router import ChunkerRouter
 from libai.chunkers.whole import WholeRecordChunker, WholeRecordChunkerConfig
@@ -86,6 +87,28 @@ class TestRecursiveTokenChunker(TokenChunkerContract):
     @pytest.fixture
     def max_chunk_size(self) -> int:
         return 8
+
+
+class TestPageAwareChunker(TokenChunkerContract):
+    @pytest.fixture
+    def chunker(self) -> Chunker:
+        return PageAwareChunker(PageAwareChunkerConfig(max_tokens=8, overlap=3), WORDS)
+
+    @pytest.fixture
+    def max_chunk_size(self) -> int:
+        return 8
+
+
+class TestPageAwareChunkerSpanningPages(TokenChunkerContract):
+    """Large enough that the sample's first page and the start of the second share a Chunk."""
+
+    @pytest.fixture
+    def chunker(self) -> Chunker:
+        return PageAwareChunker(PageAwareChunkerConfig(max_tokens=40), WORDS)
+
+    @pytest.fixture
+    def max_chunk_size(self) -> int:
+        return 40
 
 
 class TestWholeRecordChunker(TokenChunkerContract):

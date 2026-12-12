@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from libai.chunkers.fixed import FixedSizeChunker, FixedSizeChunkerConfig
+from libai.chunkers.page_aware import PageAwareChunker, PageAwareChunkerConfig
 from libai.chunkers.recursive import RecursiveTokenChunker, RecursiveTokenChunkerConfig
 from libai.chunkers.router import ChunkerRouter
 from libai.chunkers.whole import WholeRecordChunker, WholeRecordChunkerConfig
@@ -170,6 +171,11 @@ CHUNKERS.register(
     _token_chunker("recursive", RecursiveTokenChunker),
 )
 CHUNKERS.register("whole", WholeRecordChunkerConfig, _token_chunker("whole", WholeRecordChunker))
+CHUNKERS.register(
+    "page_aware",
+    PageAwareChunkerConfig,
+    _token_chunker("page_aware", PageAwareChunker),
+)
 CHUNKERS.register("router", ChunkerRouterConfig, _build_chunker_router)
 EMBEDDERS.register("fake", FakeEmbedderConfig, FakeEmbedder)
 SINKS.register("memory", MemorySinkConfig, MemorySink)
