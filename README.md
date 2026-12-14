@@ -29,8 +29,7 @@ embeds on this machine with
 [multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) (384
 dimensions; a French query finds an English Chunk). The model downloads from the Hugging
 Face Hub on first use. `model:` names another one; `batch_size:` sets how many texts go to
-it at once. E5's `query: `/`passage: ` prefixes are added for you; for other models set
-`query_prefix:` and `document_prefix:` if they expect some.
+it at once. E5's `query: `/`passage: ` prefixes are added for you; other models get none.
 
 ## Development
 

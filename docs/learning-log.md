@@ -8,6 +8,7 @@ What each piece of work taught, in a few lines. Decisions themselves live in `do
 - **Constructor vs `open()`.** Loading the model takes seconds and hundreds of megabytes, so it happens in `open()`, in a thread. The cost is that `identity` (its dimensions come from the model) and `count_tokens` only work while the embedder is open, which the Pipeline guarantees.
 - **The model's quirks stay inside the adapter.** E5 expects `query: ` and `passage: ` before its inputs. Callers and the Embedder Protocol never see that: `embed_query` and `embed_documents` already say which is which.
 - **Counting what the model really sees.** `count_tokens` includes the passage prefix and the special tokens, so a Chunk sized to the model's `max_seq_length` is never truncated (ADR 0008's whole point).
+- **Every setting that changes a vector belongs in the identity.** The first version let config override the prefixes. Reviewing it showed that two configs could then share an identity and write incomparable vectors to one index, the thing ADR 0003 forbids. The overrides went: the prefixes now follow from the model name.
 - **Batching for the event loop too.** Each batch is its own `asyncio.to_thread` call, so a long Record does not hold the loop for the whole encode.
 
 ## 08: PageAwareChunker (drafted by Claude; rewrite it in your own words)

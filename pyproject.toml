@@ -16,9 +16,8 @@ dependencies = [
 testing = ["pytest>=8.3"]
 # The `pymupdf` PDF extractor. PyMuPDF is AGPL-3.0, so it is never required (see README).
 pymupdf = ["pymupdf>=2.2"]
-sentence-transformers = [
-    "sentence-transformers>=5.0",
-]
+# The `sentence_transformers` embedder: local models (pulls in PyTorch, so it is optional).
+sentence-transformers = ["sentence-transformers>=5.0"]
 
 [project.scripts]
 libai = "libai.cli:main"

@@ -8,7 +8,8 @@ query finds an English Chunk.
 
 E5 models were trained with "query: " before queries and "passage: " before
 documents, and embed worse without them. The embedder adds them itself, so
-callers pass plain text.
+callers pass plain text. The prefixes follow from the model's name alone, so
+the identity (provider, model, dimensions) pins down every vector (ADR 0003).
 """
 
 from __future__ import annotations
@@ -28,16 +29,15 @@ class SentenceTransformerEmbedderConfig(ComponentConfig):
     model: str = "intfloat/multilingual-e5-small"
     #: Texts given to the model at once. Larger is faster, until memory runs out.
     batch_size: PositiveInt = 32
-    #: Put before each query. None: the prefix the model expects ("query: " for E5).
-    query_prefix: str | None = None
-    #: Put before each document. None: the prefix the model expects ("passage: " for E5).
-    document_prefix: str | None = None
 
 
 def _expected_prefixes(model: str) -> tuple[str, str]:
-    """The (query, document) prefixes a model was trained with, as far as we know."""
+    """The (query, document) prefixes a model was trained with, as far as we know.
+
+    Only E5's are known; any other model gets none.
+    """
     name = model.replace("\\", "/").rsplit("/", 1)[-1].lower()
-    # The instruct variant wants an instruction before queries instead: configure it.
+    # E5-instruct wants a task instruction before queries instead, which we don't know.
     if (name.startswith(("e5-", "multilingual-e5-"))) and "instruct" not in name:
         return "query: ", "passage: "
     return "", ""
@@ -59,22 +59,21 @@ class SentenceTransformerEmbedder(BaseComponent[SentenceTransformerEmbedderConfi
                 "the 'sentence_transformers' embedder needs sentence-transformers:"
                 " pip install libai[sentence-transformers]"
             ) from exc
-        query, document = _expected_prefixes(config.model)
-        self._query_prefix = query if config.query_prefix is None else config.query_prefix
-        self._document_prefix = (
-            document if config.document_prefix is None else config.document_prefix
-        )
-        self._loaded: Any = None
+        self._query_prefix, self._document_prefix = _expected_prefixes(config.model)
+        self._model_or_none: Any = None
 
     async def open(self) -> None:
         # Loading reads hundreds of megabytes (downloading them the first time).
-        self._loaded = await asyncio.to_thread(self._library.SentenceTransformer, self.config.model)
+        self._model_or_none = await asyncio.to_thread(
+            self._library.SentenceTransformer, self.config.model
+        )
 
     async def close(self) -> None:
-        self._loaded = None
+        self._model_or_none = None
 
     @property
     def identity(self) -> EmbedderIdentity:
+        """Only while open: the dimensions come from the loaded model."""
         return EmbedderIdentity(
             provider="sentence-transformers",
             model=self.config.model,
@@ -105,12 +104,11 @@ class SentenceTransformerEmbedder(BaseComponent[SentenceTransformerEmbedderConfi
 
     @property
     def _model(self) -> Any:
-        if self._loaded is None:
+        if self._model_or_none is None:
             raise RuntimeError(f"{self!r} is not open: use it inside `async with`")
-        return self._loaded
+        return self._model_or_none
 
     def _encode(self, texts: list[str]) -> list[list[float]]:
-        vectors = self._model.encode(
-            texts, batch_size=self.config.batch_size, normalize_embeddings=True
-        )
+        # `texts` is one batch already: embed_documents slices them.
+        vectors = self._model.encode(texts, batch_size=len(texts), normalize_embeddings=True)
         return [[float(x) for x in vector] for vector in vectors]
