@@ -20,6 +20,8 @@ pymupdf = ["pymupdf>=2.2"]
 sentence-transformers = ["sentence-transformers>=5.0"]
 # The `pgvector` sink: Postgres with the pgvector extension, through psycopg.
 pgvector = ["psycopg[binary]>=3.2"]
+# The `postgres` state store, through psycopg.
+postgres = ["psycopg[binary]>=3.2"]
 
 [project.scripts]
 libai = "libai.cli:main"

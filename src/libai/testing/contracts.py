@@ -771,6 +771,16 @@ class StateStoreContract:
 
         run(check())
 
+    def test_event_text_comes_back_unchanged(self, state_store: StateStore) -> None:
+        async def check() -> None:
+            async with opened(state_store) as store:
+                # Exception messages can hold anything, a NUL character included.
+                event = RunFinished(run_id="run-a", aborted='Error: "a\x00b" \\ \u00e9 \U0001f600')
+                await store.add_event(event)
+                assert list(await store.events("run-a")) == [event]
+
+        run(check())
+
     def test_runs_are_listed_oldest_first(self, state_store: StateStore) -> None:
         async def check() -> None:
             async with opened(state_store) as store:

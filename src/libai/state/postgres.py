@@ -1,6 +1,6 @@
 """A StateStore on Postgres, with the same behaviour as the SQLite one (ADR 0004).
 
-Optional: `pip install libai[pgvector]` (it brings psycopg), and a Postgres
+Optional: `pip install libai[postgres]`, and a Postgres
 (`docker compose up -d` starts one). Several machines can then share one state,
 and it can live in the same database as the pgvector Sink.
 
@@ -54,7 +54,8 @@ CREATE TABLE IF NOT EXISTS {record_state} (
 CREATE TABLE IF NOT EXISTS {run_event} (
     seq    bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,  -- the order events were added in
     run_id text NOT NULL,
-    event  jsonb NOT NULL
+    -- json, not jsonb: kept as written, while jsonb refuses a NUL character in any string
+    event  json NOT NULL
 );
 CREATE INDEX IF NOT EXISTS {run_event_by_run} ON {run_event} (run_id, seq);
 """
@@ -77,11 +78,11 @@ _KEYS = "SELECT source_id FROM {record_state} WHERE source = %s"
 
 _DELETE = "DELETE FROM {record_state} WHERE source = %s AND source_id = %s"
 
-_ADD_EVENT = "INSERT INTO {run_event} (run_id, event) VALUES (%s, %s::jsonb)"
+_ADD_EVENT = "INSERT INTO {run_event} (run_id, event) VALUES (%s, %s::json)"
 
 _RUNS = "SELECT run_id FROM {run_event} GROUP BY run_id ORDER BY MIN(seq)"
 
-# As text, so the event is parsed from JSON exactly as it was written.
+# As text, so the event is parsed from the JSON exactly as it was written.
 _EVENTS = "SELECT event::text FROM {run_event} WHERE run_id = %s ORDER BY seq"
 
 
@@ -105,7 +106,7 @@ class PostgresStateStore(BaseComponent[PostgresStateStoreConfig]):
         super().__init__(config)
         if _missing is not None:
             raise ImportError(
-                "the 'postgres' state store needs psycopg: pip install libai[pgvector]"
+                "the 'postgres' state store needs psycopg: pip install libai[postgres]"
             ) from _missing
         self._connection: Connection[Any] | None = None
         self._lock = asyncio.Lock()

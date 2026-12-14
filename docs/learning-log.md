@@ -8,6 +8,7 @@ What each piece of work taught, in a few lines. Decisions themselves live in `do
 - **Isolation is a fixture's job.** Every contract check writes the same keys, so each test gets its own tables through a random `prefix`, against one container shared by the whole session (`tests/conftest.py`).
 - **Selection in YAML only.** Adding a backend was one `register("postgres", …)` line in the composition root: the Pipeline never learns which StateStore it has.
 - **Ordering needs a column, not a clock.** Events come back in insertion order through an identity `seq` column, as SQLite's `AUTOINCREMENT` did; timestamps can tie.
+- **Same suite, different database, different text rules.** Postgres `jsonb` and `text` refuse a NUL character; SQLite stores it. An exception message holding one would have stopped a Postgres run only. A contract check now sends one through every StateStore, and events are stored as `json`, which keeps text as written.
 - **DDL races too.** Two processes opening a new store at once can collide in `CREATE TABLE IF NOT EXISTS`; a transaction-scoped advisory lock makes them take turns.
 
 ## 10: pgvector Sink (drafted by Claude; rewrite it in your own words)
