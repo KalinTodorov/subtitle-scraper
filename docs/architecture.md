@@ -167,7 +167,7 @@ Pipeline offers `run_sync()`, `runs_sync()` and `search_sync()` for callers with
 | `Sink` | `replace(key, chunks)`: idempotent "replace everything for this Record". | `MemorySink`; the optional `PgVectorSink`: one Postgres row per Chunk, its filter fields in columns beside a pgvector `vector` |
 | `Searchable` | `search(vector, k, filters, embedder=…)`: a Sink that can answer vector queries, filtered, from the embedder it is bound to. | `MemorySink`; `PgVectorSink` (filters and ranks in one SQL query, HNSW index with iterative scans) |
 | `Observer` | `notify(event)`: hears every event of a run, in order. | `RunReport`; the CLI's progress display |
-| `StateStore` | `get(key)` / `put(state)`; `keys(source)` lists a Source's Records; `delete(key)` forgets one; `add_event(event)`, `runs()` and `events(run_id)` keep each run's events. | `MemoryStateStore`; `SqliteStateStore` keeps state in a file between runs |
+| `StateStore` | `get(key)` / `put(state)`; `keys(source)` lists a Source's Records; `delete(key)` forgets one; `add_event(event)`, `runs()` and `events(run_id)` keep each run's events. | `MemoryStateStore`; `SqliteStateStore` keeps state in a file between runs; the optional `PostgresStateStore` keeps the same tables in Postgres, named from a `prefix` |
 
 ### BaseComponent (`core/base.py`)
 
@@ -182,7 +182,7 @@ Components that hold resources (files, connections, clients) are async context m
 `__aexit__` closes them in reverse order, even if the run failed. `run()` and `search()` open
 the Pipeline themselves when the caller has not. `MemorySink` uses this to load its JSON
 snapshot on open and write it on close, `SqliteStateStore` to open its database, and
-`PgVectorSink` to connect. Both database components use a blocking driver from worker threads,
+`PgVectorSink` and `PostgresStateStore` to connect. All three database components use a blocking driver from worker threads,
 one call at a time: psycopg's async mode cannot run on Windows' default event loop.
 
 ### Configuration: the composition root (`config.py`)
@@ -196,7 +196,7 @@ extractor: {type: router, routes: {text/plain: {type: text}, application/pdf: {t
 chunker: {type: router, routes: {text/csv: {type: whole}}, default: {type: recursive, max_tokens: 200}}
 embedder: {type: fake}
 sinks: [{type: memory, path: .libai/index.json}]
-state: {type: sqlite, path: .libai/state.db}
+state: {type: sqlite, path: .libai/state.db}   # or {type: postgres, dsn: "${PG_DSN}"}
 ```
 
 The StateStore and the Sinks must persist together. If the state survives a run but a Sink

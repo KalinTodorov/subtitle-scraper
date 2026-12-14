@@ -7,6 +7,8 @@ import pytest
 from libai.config import ConfigError, build_pipeline, load_config
 from libai.connectors.files import FileConnector
 from libai.sinks.pgvector import PgVectorSink
+from libai.state.postgres import PostgresStateStore
+from libai.state.sqlite import SqliteStateStore
 
 YAML = """
 sources:
@@ -113,3 +115,22 @@ def test_a_pgvector_table_name_must_be_a_plain_identifier(tmp_path: Path) -> Non
 
     with pytest.raises(ConfigError, match=r"sink 'pgvector'"):
         build_pipeline(write_config(tmp_path, config))
+
+
+def test_the_state_store_backend_is_chosen_in_yaml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PG_DSN", "postgresql://libai:s3cret@localhost:5432/libai")
+    base = YAML.replace("${SOURCE_NAME}", "x").replace("${DOCS_DIR}", ".")
+
+    sqlite = build_pipeline(
+        write_config(tmp_path, base + f"state: {{type: sqlite, path: '{tmp_path / 's.db'}'}}\n")
+    ).state
+    postgres = build_pipeline(
+        write_config(tmp_path, base + "state: {type: postgres, dsn: '${PG_DSN}', prefix: ingest}\n")
+    ).state
+
+    assert isinstance(sqlite, SqliteStateStore)
+    assert isinstance(postgres, PostgresStateStore)
+    assert postgres.config.prefix == "ingest"
+    assert "s3cret" not in repr(postgres.config), "the password must not show up in logs"

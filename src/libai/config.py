@@ -50,6 +50,7 @@ from libai.pipeline import Pipeline
 from libai.sinks.memory import MemorySink, MemorySinkConfig
 from libai.sinks.pgvector import PgVectorSink, PgVectorSinkConfig
 from libai.state.memory import MemoryStateStore, MemoryStateStoreConfig
+from libai.state.postgres import PostgresStateStore, PostgresStateStoreConfig
 from libai.state.sqlite import SqliteStateStore, SqliteStateStoreConfig
 
 
@@ -190,6 +191,7 @@ SINKS.register("memory", MemorySinkConfig, MemorySink)
 SINKS.register("pgvector", PgVectorSinkConfig, PgVectorSink)
 STATE_STORES.register("memory", MemoryStateStoreConfig, MemoryStateStore)
 STATE_STORES.register("sqlite", SqliteStateStoreConfig, SqliteStateStore)
+STATE_STORES.register("postgres", PostgresStateStoreConfig, PostgresStateStore)
 
 
 # -- the config file ----------------------------------------------------------

@@ -42,10 +42,15 @@ filters and ranks in one query. A table holds vectors from one embedder only: wr
 searching with another raises `EmbedderMismatchError` (ADR 0003), so a new model needs a new
 `table:`. Needs pgvector 0.8 or later.
 
+The same database can hold the state too: `state: {type: postgres, dsn: "${PG_DSN}"}`
+keeps what was ingested, and every run's events, in `libai_record_state` and
+`libai_run_event` (`prefix:` changes the `libai`). It behaves exactly like `type: sqlite`,
+but several machines can share it.
+
 ## Development
 
 ```sh
-uv run pytest           # tests (the pgvector ones need Docker; skip them: -m "not postgres")
+uv run pytest           # tests (the Postgres ones need Docker; skip them: -m "not postgres")
 uv run mypy             # strict type checking
 uv run ruff check       # lint
 uv run lint-imports     # architecture contract: core imports nothing else from libai

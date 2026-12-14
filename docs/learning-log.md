@@ -2,6 +2,14 @@
 
 What each piece of work taught, in a few lines. Decisions themselves live in `docs/adr/`.
 
+## 11: Postgres StateStore (drafted by Claude; rewrite it in your own words)
+
+- **A contract suite pays off on the second backend.** `StateStoreContract` was written against SQLite; the Postgres store had to pass it unchanged, so "same behaviour as SQLite" became a test run, not a claim.
+- **Isolation is a fixture's job.** Every contract check writes the same keys, so each test gets its own tables through a random `prefix`, against one container shared by the whole session (`tests/conftest.py`).
+- **Selection in YAML only.** Adding a backend was one `register("postgres", …)` line in the composition root: the Pipeline never learns which StateStore it has.
+- **Ordering needs a column, not a clock.** Events come back in insertion order through an identity `seq` column, as SQLite's `AUTOINCREMENT` did; timestamps can tie.
+- **DDL races too.** Two processes opening a new store at once can collide in `CREATE TABLE IF NOT EXISTS`; a transaction-scoped advisory lock makes them take turns.
+
 ## 10: pgvector Sink (drafted by Claude; rewrite it in your own words)
 
 - **Data a stage needs has to travel with what it receives.** A Sink only ever sees Chunks, so filtering by country meant putting the country on the Chunk. The Pipeline stamps a typed `FilterFields` on each one after chunking, so no chunker had to change (ADR 0010).

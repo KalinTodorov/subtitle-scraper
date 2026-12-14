@@ -5,11 +5,9 @@ These tests need Docker running. Deselect them with `pytest -m "not postgres"`.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from uuid import uuid4
 
 import pytest
-from testcontainers.community.postgres import PostgresContainer
 
 from libai.core import (
     Chunk,
@@ -24,14 +22,6 @@ from libai.sinks.pgvector import PgVectorSink, PgVectorSinkConfig
 from libai.testing import SinkContract
 
 pytestmark = pytest.mark.postgres
-
-IMAGE = "pgvector/pgvector:pg17"
-
-
-@pytest.fixture(scope="session")
-def dsn() -> Iterator[str]:
-    with PostgresContainer(IMAGE, driver=None) as postgres:
-        yield postgres.get_connection_url()
 
 
 def fresh_sink(dsn: str, table: str | None = None) -> PgVectorSink:

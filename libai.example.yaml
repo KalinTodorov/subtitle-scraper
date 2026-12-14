@@ -39,3 +39,7 @@ sinks:
 state:
   type: sqlite                # remembers what was ingested, so unchanged files are skipped
   path: .libai/state.db
+  # Or in Postgres, beside the pgvector Sink (needs libai[pgvector]):
+  #   type: postgres
+  #   dsn: ${PG_DSN}
+  #   prefix: libai           # tables libai_record_state and libai_run_event
