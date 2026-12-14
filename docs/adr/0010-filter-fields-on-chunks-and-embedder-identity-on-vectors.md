@@ -17,3 +17,5 @@ To enforce ADR 0003, each `EmbeddedChunk` carries the `EmbedderIdentity` that ma
 - A malformed filter field (a date that is no date, say) fails its Record at the chunking stage.
 - An index stays bound even after every Chunk is removed. Switching models means a new index (a new `table:` for pgvector, a new `path:` for the memory Sink), or deleting the old one.
 - Typed fields fit the World Bank catalog. A Source with other filterable fields needs a new field here, which is a change to the core.
+- This bends ADR 0002 a little: the core now names fields (`country`, `document_type`) that come from World Bank catalogs. They stay optional plain strings, so a Source without them leaves them None, and no World Bank schema is imported. The field is `document_type` because the catalog calls it that; it does not make every Record a Document.
+- A vector index refuses a write before storing anything (`EmbedderMismatchError.check_write`), so a refused first write does not bind it. Once bound, it never changes embedder.

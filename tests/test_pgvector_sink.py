@@ -98,3 +98,14 @@ async def test_the_vector_column_is_as_wide_as_the_embedders_vectors(dsn: str) -
 async def test_searching_an_index_nothing_was_written_to_finds_nothing(dsn: str) -> None:
     async with fresh_sink(dsn) as sink:
         assert await sink.search([1.0, 0.0, 0.0], 5, embedder=MODEL_A) == []
+
+
+async def test_a_binding_made_by_another_process_after_opening_is_seen(dsn: str) -> None:
+    table = f"chunks_{uuid4().hex[:12]}"
+    async with fresh_sink(dsn, table) as early, fresh_sink(dsn, table) as other:
+        await other.replace(KEY, embedded(MODEL_A))  # bound after `early` opened
+
+        with pytest.raises(EmbedderMismatchError):
+            await early.search([1.0, 0.0, 0.0], 1, embedder=MODEL_B)
+        await early.replace(KEY, [])  # a removal must not be skipped as "nothing bound"
+        assert await other.search([1.0, 0.0, 0.0], 1, embedder=MODEL_A) == []

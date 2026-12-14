@@ -490,14 +490,19 @@ class SinkContract:
         """Vector length the checks write; the `sink` fixture may depend on it."""
         return 4
 
-    async def stored_chunks(self, sink: Sink, key: RecordKey, dimensions: int) -> list[Chunk]:
-        """Every Chunk the Sink holds for this Record, in ordinal order."""
+    async def stored_chunks(
+        self, sink: Sink, key: RecordKey, dimensions: int, model: str = "model-a"
+    ) -> list[Chunk]:
+        """Every Chunk the Sink holds for this Record, in ordinal order.
+
+        `model` names the embedder the Sink's vectors came from (see `_identity`).
+        """
         if not isinstance(sink, Searchable):
             raise NotImplementedError(
                 f"{type(sink).__name__} is not Searchable: override stored_chunks()"
             )
         hits = await sink.search(
-            [1.0] * dimensions, self.search_limit, embedder=_identity(dimensions)
+            [1.0] * dimensions, self.search_limit, embedder=_identity(dimensions, model)
         )
         return sorted((hit.chunk for hit in hits if hit.chunk.key == key), key=_by_ordinal)
 
@@ -555,6 +560,24 @@ class SinkContract:
                     await s.replace(first, _embedded(first, 1, dimensions, model="model-b"))
                 assert await self.stored_chunks(s, first, dimensions) == [c.chunk for c in kept]
                 assert await self.stored_chunks(s, second, dimensions) == []
+
+        run(check())
+
+    def test_a_refused_first_write_binds_nothing(self, sink: Sink, dimensions: int) -> None:
+        async def check() -> None:
+            async with opened(sink) as s:
+                key = make_record().key
+                mixed = [
+                    *_embedded(key, 1, dimensions),
+                    *_embedded(make_record("other").key, 1, dimensions, model="model-b"),
+                ]
+                with pytest.raises(EmbedderMismatchError):
+                    await s.replace(key, mixed)
+                written = _embedded(key, 1, dimensions, model="model-b")
+                await s.replace(key, written)  # the index is still free to bind
+                assert await self.stored_chunks(s, key, dimensions, model="model-b") == [
+                    c.chunk for c in written
+                ]
 
         run(check())
 

@@ -42,32 +42,31 @@ class MemorySinkConfig(ComponentConfig):
 class MemorySink(BaseComponent[MemorySinkConfig]):
     def __init__(self, config: MemorySinkConfig) -> None:
         super().__init__(config)
-        self._index = _Snapshot()
+        self._snapshot = _Snapshot()
         self._dirty = False
 
     async def open(self) -> None:
         path = self.config.path
         if path is not None and path.exists():
             data = await asyncio.to_thread(path.read_bytes)
-            self._index = _Snapshot.model_validate_json(data)
+            self._snapshot = _Snapshot.model_validate_json(data)
         self._dirty = False
 
     async def close(self) -> None:
         path = self.config.path
         if path is not None and self._dirty:
             path.parent.mkdir(parents=True, exist_ok=True)
-            await asyncio.to_thread(path.write_text, self._index.model_dump_json(), "utf-8")
+            await asyncio.to_thread(path.write_text, self._snapshot.model_dump_json(), "utf-8")
             self._dirty = False
 
     async def replace(self, key: RecordKey, chunks: Sequence[EmbeddedChunk]) -> None:
         if chunks:
-            bound = self._index.embedder or chunks[0].embedder
-            for chunk in chunks:
-                EmbedderMismatchError.check(bound, chunk.embedder, "write")
-            self._index.embedder = bound
-            self._index.records[str(key)] = list(chunks)
+            self._snapshot.embedder = EmbedderMismatchError.check_write(
+                self._snapshot.embedder, chunks
+            )
+            self._snapshot.records[str(key)] = list(chunks)
         else:
-            self._index.records.pop(str(key), None)  # a removed Record leaves nothing behind
+            self._snapshot.records.pop(str(key), None)  # a removed Record leaves nothing behind
         self._dirty = True
 
     async def search(
@@ -78,13 +77,13 @@ class MemorySink(BaseComponent[MemorySinkConfig]):
         *,
         embedder: EmbedderIdentity,
     ) -> Sequence[SearchHit]:
-        if self._index.embedder is None:
+        if self._snapshot.embedder is None:
             return []  # nothing written yet, so nothing to compare with
-        EmbedderMismatchError.check(self._index.embedder, embedder, "search")
+        EmbedderMismatchError.check(self._snapshot.embedder, embedder, "search")
         filters = filters or SearchFilters()
         hits = [
             SearchHit(chunk=item.chunk, score=_cosine(vector, item.vector))
-            for items in self._index.records.values()
+            for items in self._snapshot.records.values()
             for item in items
             if filters.matches(item.chunk)
         ]

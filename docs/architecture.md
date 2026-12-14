@@ -233,7 +233,10 @@ environment, or else from `.env` (read with pydantic-settings). A missing variab
    the stage's Protocol whose constructor takes that config. Optionally inherit
    `BaseComponent[YourConfig]`.
    A component that needs an optional extra (`PyMuPdfExtractor`, say) imports it in its
-   constructor, so a missing extra is a `ConfigError` when the Pipeline is built.
+   constructor, so a missing extra is a `ConfigError` when the Pipeline is built. An extra
+   that ships type hints may instead be imported at the top of the module inside
+   `try`/`except ImportError`, keeping its types for mypy, as long as the constructor raises
+   the ImportError (`PgVectorSink`).
 2. Register both in `config.py`, for example `SINKS.register("pgvector", PgVectorSinkConfig, PgVectorSink)`.
    Chunkers are the exception: they are built in two steps, so a token chunker can count with
    the Embedder's tokenizer. A chunker registers a function from its config to a

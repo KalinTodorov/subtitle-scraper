@@ -13,6 +13,14 @@ column of exactly that many dimensions. From then on, a write or a query from
 any other embedder raises EmbedderMismatchError, in this process or any later
 one, even after every Chunk has been removed.
 
+Filters and the HNSW index: an approximate index finds near vectors first and
+filters them after, so a narrow filter could leave fewer than k hits. pgvector's
+iterative scan keeps walking the graph until k rows pass, up to
+`hnsw.max_scan_tuples` (20 000 by default): past that, a very narrow filter on
+a very large table can still return fewer than k. pgvector cannot build an HNSW
+index over more than 2000 dimensions, so a wider embedder's table has none and
+every search scans it exactly.
+
 psycopg's async mode cannot run on Windows' default event loop, so, like the
 SQLite StateStore, this Sink uses a blocking connection from worker threads,
 one call at a time. The methods the Pipeline calls stay async.
@@ -77,9 +85,13 @@ CREATE TABLE IF NOT EXISTS {table} (
     date          date,
     embedding     vector({dimensions}) NOT NULL,
     PRIMARY KEY (source, source_id, ordinal)
-);
-CREATE INDEX IF NOT EXISTS {hnsw} ON {table} USING hnsw (embedding vector_cosine_ops);
+)
 """
+
+#: The widest vectors pgvector can build an HNSW index over.
+_HNSW_MAX_DIMENSIONS = 2000
+
+_HNSW = "CREATE INDEX IF NOT EXISTS {hnsw} ON {table} USING hnsw (embedding vector_cosine_ops)"
 
 _DELETE = "DELETE FROM {table} WHERE source = %s AND source_id = %s"
 
@@ -131,9 +143,9 @@ class PgVectorSink(BaseComponent[PgVectorSinkConfig]):
             await asyncio.to_thread(self._open)
 
     async def close(self) -> None:
-        connection, self._connection = self._connection, None
-        if connection is not None:
-            async with self._lock:
+        async with self._lock:  # after any call already waiting, not under it
+            connection, self._connection = self._connection, None
+            if connection is not None:
                 await asyncio.to_thread(connection.close)
 
     async def replace(self, key: RecordKey, chunks: Sequence[EmbeddedChunk]) -> None:
@@ -169,10 +181,10 @@ class PgVectorSink(BaseComponent[PgVectorSinkConfig]):
 
     def _replace(self, key: RecordKey, chunks: Sequence[EmbeddedChunk]) -> None:
         if chunks:
-            bound = self._bind(chunks[0].embedder)
-            for item in chunks:
-                EmbedderMismatchError.check(bound, item.embedder, "write")
-        elif self._embedder is None:
+            used = EmbedderMismatchError.check_write(self._current_binding(), chunks)
+            # Another process may have bound the table since we asked.
+            EmbedderMismatchError.check(self._bind(used), used, "write")
+        elif self._current_binding() is None:
             return  # no table yet, so nothing to remove
         db = self._db
         with db.transaction():  # the Record's old Chunks go and its new ones arrive at once
@@ -190,9 +202,10 @@ class PgVectorSink(BaseComponent[PgVectorSinkConfig]):
         filters: SearchFilters,
         embedder: EmbedderIdentity,
     ) -> list[SearchHit]:
-        if self._embedder is None:
+        bound = self._current_binding()
+        if bound is None:
             return []  # nothing written yet, so nothing to compare with
-        EmbedderMismatchError.check(self._embedder, embedder, "search")
+        EmbedderMismatchError.check(bound, embedder, "search")
         where, params = _where(filters)
         query = sql.SQL(_SEARCH).format(table=self._table, where=where)
         db = self._db
@@ -204,6 +217,16 @@ class PgVectorSink(BaseComponent[PgVectorSinkConfig]):
         return [_hit(row) for row in rows]
 
     # -- the embedder binding (ADR 0003) -----------------------------------------
+
+    def _current_binding(self) -> EmbedderIdentity | None:
+        """The bound embedder; while there is none, asked again each time.
+
+        Another process may bind the table after this one opened it. Once
+        bound, a table never changes embedder, so then the answer is kept.
+        """
+        if self._embedder is None:
+            self._embedder = self._bound()
+        return self._embedder
 
     def _bound(self) -> EmbedderIdentity | None:
         row = self._db.execute(_BOUND, (self.config.table,)).fetchone()
@@ -230,12 +253,11 @@ class PgVectorSink(BaseComponent[PgVectorSinkConfig]):
             if bound is None:  # cannot happen: the row was just inserted or already there
                 raise RuntimeError(f"No embedder bound to {self.config.table}")
             db.execute(
-                sql.SQL(_CHUNKS).format(
-                    table=self._table,
-                    hnsw=sql.Identifier(f"{self.config.table}_hnsw"),
-                    dimensions=sql.Literal(bound.dimensions),
-                )
+                sql.SQL(_CHUNKS).format(table=self._table, dimensions=sql.Literal(bound.dimensions))
             )
+            if bound.dimensions <= _HNSW_MAX_DIMENSIONS:
+                hnsw = sql.Identifier(f"{self.config.table}_hnsw")
+                db.execute(sql.SQL(_HNSW).format(hnsw=hnsw, table=self._table))
         self._embedder = bound
         return bound
 
