@@ -31,6 +31,11 @@ embedder:
 sinks:
   - type: memory
     path: .libai/index.json   # snapshot so `search` can see what `ingest` wrote
+  # Postgres with pgvector instead (needs libai[pgvector] and `docker compose up -d`;
+  # set PG_DSN=postgresql://libai:libai@localhost:5432/libai in .env):
+  #   - type: pgvector
+  #     dsn: ${PG_DSN}
+  #     table: libai_chunks     # bound to one embedder: a new model needs a new table
 state:
   type: sqlite                # remembers what was ingested, so unchanged files are skipped
   path: .libai/state.db

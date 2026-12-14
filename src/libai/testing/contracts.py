@@ -22,7 +22,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Coroutine, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 import pytest
@@ -36,7 +36,10 @@ from libai.core import (
     Content,
     EmbeddedChunk,
     Embedder,
+    EmbedderIdentity,
+    EmbedderMismatchError,
     Extractor,
+    FilterFields,
     PipelineEvent,
     Position,
     Provenance,
@@ -50,6 +53,7 @@ from libai.core import (
     RunFinished,
     RunStarted,
     Searchable,
+    SearchFilters,
     Section,
     Sink,
     SkipReason,
@@ -434,9 +438,14 @@ class EmbedderContract:
 
 
 def _embedded(
-    key: RecordKey, count: int, dimensions: int, label: str = "v1"
+    key: RecordKey,
+    count: int,
+    dimensions: int,
+    label: str = "v1",
+    filters: FilterFields | None = None,
+    model: str = "model-a",
 ) -> list[EmbeddedChunk]:
-    """`count` Chunks of one Record, each with a distinct non-zero vector."""
+    """`count` Chunks of one Record, each with a distinct non-zero vector from `model`."""
     chunks: list[EmbeddedChunk] = []
     for ordinal in range(count):
         vector = [0.1] * dimensions
@@ -448,11 +457,18 @@ def _embedded(
                     ordinal=ordinal,
                     text=f"{label} chunk {ordinal} of {key}",
                     position=Position(start=ordinal * 10, end=ordinal * 10 + 10),
+                    filters=filters or FilterFields(),
                 ),
                 vector=tuple(vector),
+                embedder=_identity(dimensions, model),
             )
         )
     return chunks
+
+
+def _identity(dimensions: int, model: str = "model-a") -> EmbedderIdentity:
+    """The embedder the Sink checks write and search with, unless one says otherwise."""
+    return EmbedderIdentity(provider="contract", model=model, dimensions=dimensions)
 
 
 class SinkContract:
@@ -480,7 +496,9 @@ class SinkContract:
             raise NotImplementedError(
                 f"{type(sink).__name__} is not Searchable: override stored_chunks()"
             )
-        hits = await sink.search([1.0] * dimensions, self.search_limit)
+        hits = await sink.search(
+            [1.0] * dimensions, self.search_limit, embedder=_identity(dimensions)
+        )
         return sorted((hit.chunk for hit in hits if hit.chunk.key == key), key=_by_ordinal)
 
     def test_replacing_a_record_twice_leaves_one_copy(self, sink: Sink, dimensions: int) -> None:
@@ -523,7 +541,37 @@ class SinkContract:
 
         run(check())
 
+    def test_writing_with_another_embedder_is_refused(self, sink: Sink, dimensions: int) -> None:
+        """ADR 0003: vectors from two models are not comparable, so one index holds one."""
+
+        async def check() -> None:
+            async with opened(sink) as s:
+                first, second = make_record("first").key, make_record("second").key
+                kept = _embedded(first, 2, dimensions)
+                await s.replace(first, kept)
+                with pytest.raises(EmbedderMismatchError):
+                    await s.replace(second, _embedded(second, 2, dimensions, model="model-b"))
+                with pytest.raises(EmbedderMismatchError):
+                    await s.replace(first, _embedded(first, 1, dimensions, model="model-b"))
+                assert await self.stored_chunks(s, first, dimensions) == [c.chunk for c in kept]
+                assert await self.stored_chunks(s, second, dimensions) == []
+
+        run(check())
+
     # -- Searchable Sinks only ---------------------------------------------
+
+    def test_searching_with_another_embedder_is_refused(self, sink: Sink, dimensions: int) -> None:
+        async def check() -> None:
+            async with opened(sink) as s:
+                searchable = _searchable_or_skip(s)
+                key = make_record().key
+                await s.replace(key, _embedded(key, 2, dimensions))
+                with pytest.raises(EmbedderMismatchError):
+                    await searchable.search(
+                        [1.0] * dimensions, 2, embedder=_identity(dimensions, "model-b")
+                    )
+
+        run(check())
 
     def test_search_returns_at_most_k_hits(self, sink: Sink, dimensions: int) -> None:
         async def check() -> None:
@@ -531,7 +579,10 @@ class SinkContract:
                 searchable = _searchable_or_skip(s)
                 key = make_record().key
                 await s.replace(key, _embedded(key, 3, dimensions))
-                assert len(await searchable.search([1.0] * dimensions, 2)) == 2
+                hits = await searchable.search(
+                    [1.0] * dimensions, 2, embedder=_identity(dimensions)
+                )
+                assert len(hits) == 2
 
         run(check())
 
@@ -542,10 +593,63 @@ class SinkContract:
                 key = make_record().key
                 chunks = _embedded(key, 3, dimensions)
                 await s.replace(key, chunks)
-                hits = await searchable.search(chunks[1].vector, 3)
+                hits = await searchable.search(chunks[1].vector, 3, embedder=_identity(dimensions))
                 assert hits[0].chunk == chunks[1].chunk
                 scores = [hit.score for hit in hits]
                 assert scores == sorted(scores, reverse=True), "hits must be best first"
+
+        run(check())
+
+    def test_search_keeps_only_chunks_the_filters_allow(self, sink: Sink, dimensions: int) -> None:
+        async def check() -> None:
+            async with opened(sink) as s:
+                searchable = _searchable_or_skip(s)
+                kenya = FilterFields(
+                    country="Kenya",
+                    language="English",
+                    document_type="Report",
+                    date=date(2021, 3, 1),
+                )
+                peru = FilterFields(
+                    country="Peru",
+                    language="French",
+                    document_type="Brief",
+                    date=date(2019, 6, 30),
+                )
+                records = {
+                    "kenya": (make_record("kenya").key, kenya),
+                    "peru": (make_record("peru").key, peru),
+                    "untagged": (make_record("untagged", source="other").key, FilterFields()),
+                }
+                for key, fields in records.values():
+                    await s.replace(key, _embedded(key, 2, dimensions, filters=fields))
+
+                async def found(filters: SearchFilters | None) -> set[str]:
+                    hits = await searchable.search(
+                        [1.0] * dimensions,
+                        self.search_limit,
+                        filters,
+                        embedder=_identity(dimensions),
+                    )
+                    return {hit.chunk.key.source_id for hit in hits}
+
+                assert await found(None) == set(records)
+                assert await found(SearchFilters()) == set(records)
+                assert await found(SearchFilters(sources=["other"])) == {"untagged"}
+                assert await found(SearchFilters(countries=["Kenya"])) == {"kenya"}
+                assert await found(SearchFilters(languages=["French"])) == {"peru"}
+                assert await found(SearchFilters(document_types=["Report"])) == {"kenya"}
+                assert await found(SearchFilters(date_from=date(2020, 1, 1))) == {"kenya"}
+                assert await found(SearchFilters(date_to=date(2019, 6, 30))) == {"peru"}
+                both = SearchFilters(countries=["Kenya", "Peru"], languages=["French"])
+                assert await found(both) == {"peru"}, "filters must all hold at once"
+                hits = await searchable.search(
+                    [1.0] * dimensions,
+                    1,
+                    SearchFilters(countries=["Peru"]),
+                    embedder=_identity(dimensions),
+                )
+                assert [hit.chunk.filters for hit in hits] == [peru], "k applies after filtering"
 
         run(check())
 

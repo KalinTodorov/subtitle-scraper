@@ -2,6 +2,15 @@
 
 What each piece of work taught, in a few lines. Decisions themselves live in `docs/adr/`.
 
+## 10: pgvector Sink (drafted by Claude; rewrite it in your own words)
+
+- **Data a stage needs has to travel with what it receives.** A Sink only ever sees Chunks, so filtering by country meant putting the country on the Chunk. The Pipeline stamps a typed `FilterFields` on each one after chunking, so no chunker had to change (ADR 0010).
+- **Enforce an invariant where it cannot be skipped.** The embedder identity rides on every `EmbeddedChunk` and every `search` call. A one-off "bind" call would have worked too, until some caller forgot it.
+- **Two implementations keep a contract honest.** The new contract checks (filters, mismatched embedder) run against `MemorySink` and `PgVectorSink`. A sabotaged Sink that filters only after taking `k` proves the "filter before k" check can fail.
+- **Approximate indexes and filters interact.** An HNSW index finds the nearest vectors and then filters them, so a narrow filter can return fewer than `k` hits. pgvector 0.8's `hnsw.iterative_scan` keeps walking the graph until enough rows pass the filter.
+- **The event loop is part of a driver's contract.** psycopg's async mode cannot run on Windows' default (Proactor) loop, and a library cannot choose its caller's loop. A blocking connection in worker threads, as the SQLite store already does, works on any loop, and the Protocol stays async.
+- **Schema follows the data.** The `vector(n)` column is created at the first write, when the embedder's dimensions are known, so the YAML never repeats them.
+
 ## 09: Sentence-transformers embedder (drafted by Claude; rewrite it in your own words)
 
 - **An optional dependency, the same way twice.** Like PyMuPDF, sentence-transformers is an extra: the module imports it with `importlib` in the constructor, so a config naming it fails at `build_pipeline()` with the install command, and the core never imports it.

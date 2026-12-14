@@ -7,12 +7,15 @@ mutable objects, so no stage can quietly change what another stage produced.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
-from datetime import datetime
+from collections.abc import Mapping, Sequence
+from datetime import date, datetime
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+#: The `date` type: FilterFields has a field named `date`, which would shadow it there.
+_Day = date
 
 
 class Frozen(BaseModel):
@@ -119,6 +122,31 @@ class Content(Frozen):
         return digest.hexdigest()
 
 
+class FilterFields(Frozen):
+    """The fields of a Record that search can filter its Chunks by.
+
+    Each Chunk carries a copy, so a Sink can store them beside the vector and
+    filter in the same query. They come from the Record's metadata under these
+    same keys; a Connector that knows them fills them in. The Source is not
+    here: every Chunk already has it in `key.source`.
+    """
+
+    country: str | None = None
+    language: str | None = None
+    document_type: str | None = None
+    date: _Day | None = None
+
+    @field_validator("date", mode="before")
+    @classmethod
+    def _day_of_a_datetime(cls, value: object) -> object:
+        return value.date() if isinstance(value, datetime) else value
+
+    @classmethod
+    def from_record(cls, record: Record) -> FilterFields:
+        """The filter fields in a Record's metadata; a missing one stays None."""
+        return cls.model_validate({name: record.metadata.get(name) for name in cls.model_fields})
+
+
 class Chunk(Frozen):
     """A retrieval-sized piece of a Record's Content."""
 
@@ -126,6 +154,7 @@ class Chunk(Frozen):
     ordinal: int  # 0-based order of this Chunk within its Record
     text: str
     position: Position
+    filters: FilterFields = FilterFields()
 
     @property
     def chunk_id(self) -> str:
@@ -141,10 +170,53 @@ class EmbedderIdentity(Frozen):
 
 
 class EmbeddedChunk(Frozen):
-    """A Chunk plus its vector: what Sinks receive."""
+    """A Chunk plus its vector and the embedder that made it: what Sinks receive.
+
+    A vector index compares `embedder` with the identity it is bound to and
+    refuses a vector from any other (ADR 0003).
+    """
 
     chunk: Chunk
     vector: tuple[float, ...]
+    embedder: EmbedderIdentity
+
+
+class SearchFilters(Frozen):
+    """What a search keeps: Chunks matching every field that is set.
+
+    A list allows any of its values; an empty list (the default) allows
+    everything. The date range includes both ends, and a Chunk with no date
+    never matches a range.
+    """
+
+    sources: Sequence[str] = ()
+    countries: Sequence[str] = ()
+    languages: Sequence[str] = ()
+    document_types: Sequence[str] = ()
+    date_from: date | None = None
+    date_to: date | None = None
+
+    def matches(self, chunk: Chunk) -> bool:
+        fields = chunk.filters
+        return (
+            _allows(self.sources, chunk.key.source)
+            and _allows(self.countries, fields.country)
+            and _allows(self.languages, fields.language)
+            and _allows(self.document_types, fields.document_type)
+            and _within(fields.date, self.date_from, self.date_to)
+        )
+
+
+def _allows(allowed: Sequence[str], value: str | None) -> bool:
+    return not allowed or value in allowed
+
+
+def _within(day: date | None, first: date | None, last: date | None) -> bool:
+    if first is None and last is None:
+        return True
+    if day is None:
+        return False
+    return (first is None or day >= first) and (last is None or day <= last)
 
 
 class SearchHit(Frozen):

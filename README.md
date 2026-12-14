@@ -31,10 +31,21 @@ dimensions; a French query finds an English Chunk). The model downloads from the
 Face Hub on first use. `model:` names another one; `batch_size:` sets how many texts go to
 it at once. E5's `query: `/`passage: ` prefixes are added for you; other models get none.
 
+## Postgres with pgvector
+
+`pip install libai[pgvector]`, `docker compose up -d`, then
+`sinks: [{type: pgvector, dsn: "${PG_DSN}"}]` with
+`PG_DSN=postgresql://libai:libai@localhost:5432/libai` in `.env`. Chunks are rows of the
+`table:` (default `libai_chunks`), with their Record's country, language, document type and
+date beside the vector, so `search(query, k, filters=SearchFilters(countries=["Kenya"]))`
+filters and ranks in one query. A table holds vectors from one embedder only: writing or
+searching with another raises `EmbedderMismatchError` (ADR 0003), so a new model needs a new
+`table:`. Needs pgvector 0.8 or later.
+
 ## Development
 
 ```sh
-uv run pytest           # tests
+uv run pytest           # tests (the pgvector ones need Docker; skip them: -m "not postgres")
 uv run mypy             # strict type checking
 uv run ruff check       # lint
 uv run lint-imports     # architecture contract: core imports nothing else from libai

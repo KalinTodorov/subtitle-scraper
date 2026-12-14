@@ -22,14 +22,17 @@ from typing import Self
 from uuid import uuid4
 
 from libai.core import (
+    Chunk,
     Chunker,
     ChunksIndexed,
     Connector,
     ConnectorError,
+    Content,
     EmbeddedChunk,
     Embedder,
     EmbeddingError,
     Extractor,
+    FilterFields,
     Observer,
     PipelineEvent,
     Record,
@@ -42,6 +45,7 @@ from libai.core import (
     RunFinished,
     RunStarted,
     Searchable,
+    SearchFilters,
     SearchHit,
     Sink,
     SkipReason,
@@ -212,13 +216,14 @@ class Pipeline:
             )
             return
 
-        chunks = await _in_stage(Stage.CHUNKING, self.chunker.chunk(record, content))
+        chunks = await _in_stage(Stage.CHUNKING, _chunk(self.chunker, record, content))
         vectors = await _in_stage(
             Stage.EMBEDDING, self.embedder.embed_documents([chunk.text for chunk in chunks])
         )
+        identity = self.embedder.identity
         try:
             embedded = [
-                EmbeddedChunk(chunk=chunk, vector=tuple(vector))
+                EmbeddedChunk(chunk=chunk, vector=tuple(vector), embedder=identity)
                 for chunk, vector in zip(chunks, vectors, strict=True)
             ]
         except ValueError as exc:  # one vector per Chunk is the Embedder's promise
@@ -277,12 +282,14 @@ class Pipeline:
         async with self._opened():
             return await self.state.events(run_id)
 
-    async def search(self, query: str, k: int = 5) -> Sequence[SearchHit]:
-        """Return the `k` Chunks closest to `query`, best first."""
+    async def search(
+        self, query: str, k: int = 5, filters: SearchFilters | None = None
+    ) -> Sequence[SearchHit]:
+        """Return the `k` Chunks closest to `query`, best first, among those `filters` keeps."""
         index = self._search_index()
         async with self._opened():
             vector = await self.embedder.embed_query(query)
-            return await index.search(vector, k)
+            return await index.search(vector, k, filters, embedder=self.embedder.identity)
 
     def _search_index(self) -> Searchable:
         for sink in self.sinks:
@@ -304,9 +311,11 @@ class Pipeline:
         """`events()` for callers without an event loop."""
         return asyncio.run(self.events(run_id))
 
-    def search_sync(self, query: str, k: int = 5) -> Sequence[SearchHit]:
+    def search_sync(
+        self, query: str, k: int = 5, filters: SearchFilters | None = None
+    ) -> Sequence[SearchHit]:
         """`search()` for callers without an event loop."""
-        return asyncio.run(self.search(query, k))
+        return asyncio.run(self.search(query, k, filters))
 
 
 # -- helpers ---------------------------------------------------------------------
@@ -369,6 +378,13 @@ async def _in_stage[T](stage: Stage, step: Awaitable[T]) -> T:
         raise
     except Exception as exc:
         raise STAGE_ERRORS[stage](_describe(exc)) from exc
+
+
+async def _chunk(chunker: Chunker, record: Record, content: Content) -> list[Chunk]:
+    """Cut the Content, and give every Chunk a copy of its Record's filter fields."""
+    chunks = await chunker.chunk(record, content)
+    filters = FilterFields.from_record(record)  # a malformed field fails the Record here
+    return [chunk.model_copy(update={"filters": filters}) for chunk in chunks]
 
 
 async def _fetch(connector: Connector) -> AsyncGenerator[Record]:

@@ -28,7 +28,7 @@ Terms in **bold** are defined in [GLOSSARY.md](../GLOSSARY.md). Decisions are re
                                                          │ StateStore │  RecordState: done
                                                          └────────────┘
 
- search(query) ─▶ Embedder.embed_query ─▶ first Sink that is Searchable ─▶ ranked SearchHits
+ search(query, k, filters) ─▶ Embedder.embed_query ─▶ first Sink that is Searchable ─▶ ranked SearchHits
 ```
 
 An **Ingestion Run** (`Pipeline.run()`) brings every Sink in line with every **Source**,
@@ -41,8 +41,9 @@ taking each **Record** only as far as it needs to go:
 2. **Content Hash unchanged** → the payload is loaded and extracted, but if the **Content
    Hash** matches the stored one (a file touched but not edited, say), nothing is chunked or
    embedded. Only the new Fingerprint is stored, so the next run skips at step 1.
-3. **Content changed** (or new) → chunked, embedded, and every Sink's `replace(key, chunks)`
-   swaps all of the Record's Chunks for the new ones. Chunks are never patched one by one, so
+3. **Content changed** (or new) → chunked (each Chunk gets a copy of the Record's filter
+   fields), embedded, and every Sink's `replace(key, chunks)` swaps all of the Record's
+   Chunks for the new ones. Chunks are never patched one by one, so
    no stale or duplicate Chunks survive an edit. The StateStore marks the Record `pending`
    before the first Sink write and `done` after the last. Steps 1 and 2 trust only `done`
    state, so a Record a Sink failed on is written again in full on the next run.
@@ -55,8 +56,22 @@ Each Connector must name a different Source, or one's removal step would delete 
 Records; the Pipeline refuses two Connectors with the same `source`, and stops a run if a
 Connector yields a Record whose key names another Source.
 
-`Pipeline.search()` embeds a query and asks the first `Searchable` **Sink** for the nearest
-**Chunks**.
+`Pipeline.search(query, k, filters)` embeds a query and asks the first `Searchable`
+**Sink** for the nearest **Chunks** among those the `SearchFilters` keep: any of several
+Sources, countries, languages or document types, and a date range.
+
+### Filter fields and the embedder binding (ADR 0010)
+
+A Sink sees only Chunks, so whatever it filters by must be on them. Right after chunking, the
+Pipeline gives every Chunk a copy of its Record's `FilterFields` (`country`, `language`,
+`document_type`, `date`), read from `Record.metadata` under those keys. A Connector that knows
+them puts them there. The Source is already in each Chunk's key.
+
+Every `EmbeddedChunk` also says which embedder made its vector, and `search` is told which
+embedder made the query's. A vector index binds itself to the first embedder that writes to
+it and raises `EmbedderMismatchError` for any other, on writes and queries alike, because
+vectors from different models are not comparable (ADR 0003). A write refused this way makes a
+Failed Record; a refused query raises to the caller.
 
 ### Events, observers and Failed Records
 
@@ -133,7 +148,8 @@ an earlier stage produced.
 | `Record` | One item from a Source: key, `content_ref`, MIME type, optional **Fingerprint**, the Source's own metadata, provenance. Its payload is **lazy**: the Record only points at it, and `Connector.load()` fetches the bytes when the Pipeline needs them. This lets the Pipeline skip an unchanged Record before downloading anything. |
 | `Content` / `Section` / `Position` | Extraction output: ordered sections, each with a **Position** (character offsets, page or row; a Chunk that runs across pages adds `page_end`, its last page). `Content.content_hash()` gives the **Content Hash**. |
 | `Chunk` | A retrieval-sized piece of text, with its `RecordKey`, ordinal and Position, so every search hit traces back to where it came from. |
-| `EmbeddedChunk`, `SearchHit`, `EmbedderIdentity`, `RecordState` | Vectors on their way to Sinks, search results, what produced a vector (ADR 0003), and what the StateStore remembers (ADR 0004). |
+| `FilterFields`, `SearchFilters` | What a Chunk can be filtered by, copied from its Record; what a search keeps (ADR 0010). |
+| `EmbeddedChunk`, `SearchHit`, `EmbedderIdentity`, `RecordState` | Vectors on their way to Sinks, with the identity of the embedder that made them; search results; what produced a vector (ADR 0003); and what the StateStore remembers (ADR 0004). |
 
 ### Protocols (`core/protocols.py`)
 
@@ -148,8 +164,8 @@ Pipeline offers `run_sync()`, `runs_sync()` and `search_sync()` for callers with
 | `Chunker` | `chunk(record, content)` → Chunks. | `FixedSizeChunker`: character windows with overlap; `RecursiveTokenChunker`: at most `max_tokens` tokens, cut at paragraphs, then lines, sentences, words; `WholeRecordChunker`: one Chunk per section, so a short Record is one Chunk; `PageAwareChunker`: cuts a PDF's pages as one stream like the `RecursiveTokenChunker`, so a Chunk may cross a page break and records `page`–`page_end` (ADR 0009); `ChunkerRouter`: hands each Record to a chunker chosen by MIME type |
 | `Embedder` | `identity`, `embed_documents(texts)`, `embed_query(text)`. | `FakeEmbedder`: hashed bag-of-words, deterministic; the optional `SentenceTransformerEmbedder`: a local model (multilingual-e5-small by default) that adds E5's query/passage prefixes itself and embeds in batches of `batch_size`. It loads the model in `open()`, so its `identity` and `count_tokens` work only while it is open |
 | `Tokenizer` | `count_tokens(text)`: an Embedder that can count its own tokens, so token chunkers size Chunks to fit its model. Synchronous, unlike the stage methods: it is CPU-bound and called many times per Record (ADR 0008). | `FakeEmbedder` (one token per word); `SentenceTransformerEmbedder` (the model's own tokens, prefix and special tokens included) |
-| `Sink` | `replace(key, chunks)`: idempotent "replace everything for this Record". | `MemorySink` |
-| `Searchable` | `search(vector, k)`: a Sink that can answer vector queries. | `MemorySink` |
+| `Sink` | `replace(key, chunks)`: idempotent "replace everything for this Record". | `MemorySink`; the optional `PgVectorSink`: one Postgres row per Chunk, its filter fields in columns beside a pgvector `vector` |
+| `Searchable` | `search(vector, k, filters, embedder=…)`: a Sink that can answer vector queries, filtered, from the embedder it is bound to. | `MemorySink`; `PgVectorSink` (filters and ranks in one SQL query, HNSW index with iterative scans) |
 | `Observer` | `notify(event)`: hears every event of a run, in order. | `RunReport`; the CLI's progress display |
 | `StateStore` | `get(key)` / `put(state)`; `keys(source)` lists a Source's Records; `delete(key)` forgets one; `add_event(event)`, `runs()` and `events(run_id)` keep each run's events. | `MemoryStateStore`; `SqliteStateStore` keeps state in a file between runs |
 
@@ -165,7 +181,9 @@ Components that hold resources (files, connections, clients) are async context m
 `AsyncExitStack`; `ExtractorRouter` opens its extractors the same way), and
 `__aexit__` closes them in reverse order, even if the run failed. `run()` and `search()` open
 the Pipeline themselves when the caller has not. `MemorySink` uses this to load its JSON
-snapshot on open and write it on close, and `SqliteStateStore` to open its database.
+snapshot on open and write it on close, `SqliteStateStore` to open its database, and
+`PgVectorSink` to connect. Both database components use a blocking driver from worker threads,
+one call at a time: psycopg's async mode cannot run on Windows' default event loop.
 
 ### Configuration: the composition root (`config.py`)
 
@@ -216,7 +234,7 @@ environment, or else from `.env` (read with pydantic-settings). A missing variab
    `BaseComponent[YourConfig]`.
    A component that needs an optional extra (`PyMuPdfExtractor`, say) imports it in its
    constructor, so a missing extra is a `ConfigError` when the Pipeline is built.
-2. Register both in `config.py`, for example `SINKS.register("pgvector", PgVectorConfig, PgVectorSink)`.
+2. Register both in `config.py`, for example `SINKS.register("pgvector", PgVectorSinkConfig, PgVectorSink)`.
    Chunkers are the exception: they are built in two steps, so a token chunker can count with
    the Embedder's tokenizer. A chunker registers a function from its config to a
    `ChunkerFactory` (a function from the Embedder to the chunker):
@@ -241,7 +259,7 @@ from libai.testing import SinkContract
 class TestPgVectorSink(SinkContract):
     @pytest.fixture
     def sink(self, dimensions: int) -> Sink:
-        return PgVectorSink(PgVectorConfig(dsn=..., dimensions=dimensions))
+        return PgVectorSink(PgVectorSinkConfig(dsn=..., table=f"chunks_{uuid4().hex[:12]}"))
 ```
 
 `pytest tests/test_my_sink.py` then runs every check against it. The contract classes do not
@@ -256,7 +274,7 @@ manager (as the Pipeline does) and closes it afterwards. Checks run their async 
 | `ExtractorContract` | `extractor`, `payload` (sample bytes); optionally `record` | the payload gives non-blank Content; the same payload gives the same Content Hash; section offsets span exactly their text; sections are in order without overlap |
 | `ChunkerContract` | `chunker`, `max_chunk_size`; optionally `record`, `content` | every Chunk carries its Record's key and ordinals 0..n-1; each Chunk's Position lies in one section whose text at those offsets is the Chunk's text, or spans several sections and is their parts joined by `\n`, from `page` to `page_end` (ADR 0009); no empty Chunks; no Chunk over `max_chunk_size`, as `chunk_size(text)` measures it (characters by default; a token chunker's test overrides it to count tokens, and `size_unit` to say so); blank Content gives none |
 | `EmbedderContract` | `embedder`; optionally `tolerance` | vectors have `identity.dimensions`; a batch gives one vector per text, in order; an empty batch gives none |
-| `SinkContract` | `sink`; optionally `dimensions` | replacing a Record twice leaves one copy of its Chunks; replacing with fewer (or no) Chunks removes the rest; other Records are untouched; if `Searchable`, search returns at most `k` hits, best first |
+| `SinkContract` | `sink`; optionally `dimensions` | replacing a Record twice leaves one copy of its Chunks; replacing with fewer (or no) Chunks removes the rest; other Records are untouched; a write from another embedder is refused; if `Searchable`, search returns at most `k` hits, best first, keeps only what the filters allow (before taking `k`), and refuses a query from another embedder |
 | `StateStoreContract` | `state_store` | put then get round-trips; an unknown Record has no state; a later put wins; the same source id in two Sources stays apart; `keys` lists one Source's Records only; a deleted Record is gone and deleting an unknown one is no error; events come back per run in the order added, with every field; runs are listed oldest first |
 
 A few rules the checks assume:

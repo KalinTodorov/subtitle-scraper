@@ -1,0 +1,22 @@
+# Postgres with pgvector, for the `pgvector` sink:  docker compose up -d
+# Then point the sink at it, e.g. PG_DSN=postgresql://libai:libai@localhost:5432/libai in .env.
+# The password here is for a local throwaway database only; set POSTGRES_PASSWORD to change it.
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: libai
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-libai}
+      POSTGRES_DB: libai
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U libai -d libai"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+
+volumes:
+  pgdata:

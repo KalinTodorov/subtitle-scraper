@@ -18,6 +18,8 @@ testing = ["pytest>=8.3"]
 pymupdf = ["pymupdf>=2.2"]
 # The `sentence_transformers` embedder: local models (pulls in PyTorch, so it is optional).
 sentence-transformers = ["sentence-transformers>=5.0"]
+# The `pgvector` sink: Postgres with the pgvector extension, through psycopg.
+pgvector = ["psycopg[binary]>=3.2"]
 
 [project.scripts]
 libai = "libai.cli:main"
@@ -27,11 +29,13 @@ dev = [
     "import-linter>=2.1",
     "mypy>=1.11",
     "pre-commit>=3.8",
+    "psycopg[binary]>=3.2",
     "pymupdf>=2.2",
     "pytest>=8.3",
     "pytest-asyncio>=0.24",
     "ruff>=0.6",
     "sentence-transformers>=5.0",
+    "testcontainers[postgres]>=4.8",
     "types-pyyaml>=6.0",
 ]
 
@@ -59,6 +63,7 @@ ignore_missing_imports = true
 testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+markers = ["postgres: needs Docker, for a throwaway Postgres with pgvector (testcontainers)"]
 
 [tool.importlinter]
 root_package = "libai"

@@ -24,6 +24,7 @@ from libai.core import (
     RecordKey,
     RecordState,
     RecordStatus,
+    SearchFilters,
     SearchHit,
     Section,
 )
@@ -207,7 +208,14 @@ class AppendingSink:
     async def replace(self, key: RecordKey, chunks: Sequence[EmbeddedChunk]) -> None:
         self.items.extend(chunks)
 
-    async def search(self, vector: Sequence[float], k: int) -> Sequence[SearchHit]:
+    async def search(
+        self,
+        vector: Sequence[float],
+        k: int,
+        filters: SearchFilters | None = None,
+        *,
+        embedder: EmbedderIdentity,
+    ) -> Sequence[SearchHit]:
         return [SearchHit(chunk=item.chunk, score=0.0) for item in self.items][:k]
 
 
@@ -236,7 +244,14 @@ def test_sink_contract_catches_a_sink_that_keeps_chunks_a_record_lost() -> None:
 class UnrankedSink(AppendingSink):
     """Returns every Chunk in insertion order, ignoring both k and the query."""
 
-    async def search(self, vector: Sequence[float], k: int) -> Sequence[SearchHit]:
+    async def search(
+        self,
+        vector: Sequence[float],
+        k: int,
+        filters: SearchFilters | None = None,
+        *,
+        embedder: EmbedderIdentity,
+    ) -> Sequence[SearchHit]:
         return [SearchHit(chunk=item.chunk, score=float(i)) for i, item in enumerate(self.items)]
 
 
@@ -248,6 +263,41 @@ def test_sink_contract_catches_search_that_ignores_k() -> None:
 def test_sink_contract_catches_search_that_does_not_rank() -> None:
     with pytest.raises(AssertionError):
         SinkContract().test_search_ranks_the_matching_vector_first(UnrankedSink(), 4)
+
+
+class FilterAfterKSink(AppendingSink):
+    """Filters, but only among the k best hits, so a filter can leave fewer than k."""
+
+    async def search(
+        self,
+        vector: Sequence[float],
+        k: int,
+        filters: SearchFilters | None = None,
+        *,
+        embedder: EmbedderIdentity,
+    ) -> Sequence[SearchHit]:
+        best = [SearchHit(chunk=item.chunk, score=0.0) for item in self.items][:k]
+        return [hit for hit in best if (filters or SearchFilters()).matches(hit.chunk)]
+
+
+def test_sink_contract_catches_a_sink_that_takes_any_embedder() -> None:
+    with pytest.raises(pytest.fail.Exception):
+        SinkContract().test_writing_with_another_embedder_is_refused(ForgetEverythingSink(), 4)
+
+
+def test_sink_contract_catches_search_that_takes_any_embedder() -> None:
+    with pytest.raises(pytest.fail.Exception):
+        SinkContract().test_searching_with_another_embedder_is_refused(AppendingSink(), 4)
+
+
+def test_sink_contract_catches_search_that_ignores_filters() -> None:
+    with pytest.raises(AssertionError):
+        SinkContract().test_search_keeps_only_chunks_the_filters_allow(AppendingSink(), 4)
+
+
+def test_sink_contract_catches_filtering_after_taking_k() -> None:
+    with pytest.raises(AssertionError):
+        SinkContract().test_search_keeps_only_chunks_the_filters_allow(FilterAfterKSink(), 4)
 
 
 class SectionChunker:

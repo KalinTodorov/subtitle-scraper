@@ -2,7 +2,10 @@
 
 from pathlib import Path
 
+import pytest
+
 from libai import build_pipeline
+from libai.core import EmbedderMismatchError, Stage
 
 FIXTURES = Path(__file__).parent / "fixtures" / "docs"
 
@@ -51,3 +54,18 @@ def test_index_survives_into_a_fresh_pipeline(tmp_path: Path) -> None:
     hits = build_pipeline(make_config(index_path)).search_sync("boro rice harvest", k=1)
 
     assert hits[0].chunk.key.source_id == "rice.txt"
+
+
+def test_an_index_refuses_a_different_embedder(tmp_path: Path) -> None:
+    index_path = tmp_path / "index.json"
+    build_pipeline(make_config(index_path)).run_sync()
+    other = make_config(index_path)
+    other["embedder"] = {"type": "fake", "dimensions": 256}
+    other["state"] = {"type": "memory"}  # so every file is written again
+    pipeline = build_pipeline(other)
+
+    with pytest.raises(EmbedderMismatchError, match="512 dimensions"):
+        pipeline.search_sync("boro rice harvest", k=1)
+    summary = pipeline.run_sync()
+    assert summary.ingested == 0
+    assert {failure.stage for failure in summary.failed} == {Stage.SINK}

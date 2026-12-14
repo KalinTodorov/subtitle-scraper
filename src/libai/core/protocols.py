@@ -23,6 +23,7 @@ from libai.core.models import (
     Record,
     RecordKey,
     RecordState,
+    SearchFilters,
     SearchHit,
 )
 
@@ -95,7 +96,20 @@ class Sink(Protocol):
 class Searchable(Protocol):
     """A Sink that can answer vector queries (a vector index, not a graph)."""
 
-    async def search(self, vector: Sequence[float], k: int) -> Sequence[SearchHit]: ...
+    async def search(
+        self,
+        vector: Sequence[float],
+        k: int,
+        filters: SearchFilters | None = None,
+        *,
+        embedder: EmbedderIdentity,
+    ) -> Sequence[SearchHit]:
+        """The `k` Chunks nearest `vector`, best first, among those `filters` keeps.
+
+        `embedder` made `vector`. An index that holds vectors from another
+        embedder raises EmbedderMismatchError rather than compare them (ADR 0003).
+        """
+        ...
 
 
 class StateStore(Protocol):

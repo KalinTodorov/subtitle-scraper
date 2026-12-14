@@ -6,6 +6,7 @@ import pytest
 
 from libai.config import ConfigError, build_pipeline, load_config
 from libai.connectors.files import FileConnector
+from libai.sinks.pgvector import PgVectorSink
 
 YAML = """
 sources:
@@ -84,4 +85,31 @@ def test_misspelt_component_setting_is_rejected(tmp_path: Path) -> None:
     config = config.replace("size: 200", "sise: 200")
 
     with pytest.raises(ConfigError, match=r"(?s)chunker 'fixed'.*sise"):
+        build_pipeline(write_config(tmp_path, config))
+
+
+def test_a_pgvector_sink_takes_its_connection_string_from_the_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PG_DSN", "postgresql://libai:s3cret@localhost:5432/libai")
+    config = YAML.replace("${SOURCE_NAME}", "x").replace("${DOCS_DIR}", ".")
+    config = config.replace(
+        "sinks: [{type: memory}]", "sinks: [{type: pgvector, dsn: '${PG_DSN}', table: reports}]"
+    )
+
+    (sink,) = build_pipeline(write_config(tmp_path, config)).sinks
+
+    assert isinstance(sink, PgVectorSink)
+    assert sink.config.table == "reports"
+    assert sink.config.dsn.get_secret_value().endswith("@localhost:5432/libai")
+    assert "s3cret" not in repr(sink.config), "the password must not show up in logs"
+
+
+def test_a_pgvector_table_name_must_be_a_plain_identifier(tmp_path: Path) -> None:
+    config = YAML.replace("${SOURCE_NAME}", "x").replace("${DOCS_DIR}", ".")
+    config = config.replace(
+        "sinks: [{type: memory}]", "sinks: [{type: pgvector, dsn: x, table: 'a; DROP TABLE b'}]"
+    )
+
+    with pytest.raises(ConfigError, match=r"sink 'pgvector'"):
         build_pipeline(write_config(tmp_path, config))

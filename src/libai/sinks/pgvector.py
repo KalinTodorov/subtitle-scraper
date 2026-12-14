@@ -1,0 +1,312 @@
+"""A vector Sink on Postgres with pgvector.
+
+Optional: `pip install libai[pgvector]`, and a Postgres with the pgvector
+extension, 0.8 or later (`docker compose up -d` starts one).
+
+Each Chunk is one row: its RecordKey, ordinal, text and Position, the filter
+fields copied from its Record, and its vector. Search filters on those columns
+and ranks by cosine distance in one SQL query.
+
+The table is bound to one embedder identity (ADR 0003). The first write records
+it in `libai_indexes`, one row per table, and creates the table with a vector
+column of exactly that many dimensions. From then on, a write or a query from
+any other embedder raises EmbedderMismatchError, in this process or any later
+one, even after every Chunk has been removed.
+
+psycopg's async mode cannot run on Windows' default event loop, so, like the
+SQLite StateStore, this Sink uses a blocking connection from worker threads,
+one call at a time. The methods the Pipeline calls stay async.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Sequence
+from typing import Any
+
+from pydantic import Field, SecretStr
+
+from libai.core import (
+    BaseComponent,
+    Chunk,
+    ComponentConfig,
+    EmbeddedChunk,
+    EmbedderIdentity,
+    EmbedderMismatchError,
+    FilterFields,
+    Position,
+    RecordKey,
+    SearchFilters,
+    SearchHit,
+)
+
+try:
+    from psycopg import Connection, sql
+
+    _missing: ImportError | None = None
+except ImportError as exc:  # the extra is not installed: the constructor says so
+    _missing = exc
+
+_SCHEMA = """
+CREATE EXTENSION IF NOT EXISTS vector;
+CREATE TABLE IF NOT EXISTS libai_indexes (  -- which embedder each table is bound to
+    name       text PRIMARY KEY,
+    provider   text NOT NULL,
+    model      text NOT NULL,
+    dimensions integer NOT NULL
+);
+"""
+
+_BIND = """
+INSERT INTO libai_indexes (name, provider, model, dimensions) VALUES (%s, %s, %s, %s)
+ON CONFLICT (name) DO NOTHING
+"""
+
+_BOUND = "SELECT provider, model, dimensions FROM libai_indexes WHERE name = %s"
+
+_CHUNKS = """
+CREATE TABLE IF NOT EXISTS {table} (
+    source        text NOT NULL,
+    source_id     text NOT NULL,
+    ordinal       integer NOT NULL,
+    text          text NOT NULL,
+    position      jsonb NOT NULL,
+    country       text,
+    language      text,
+    document_type text,
+    date          date,
+    embedding     vector({dimensions}) NOT NULL,
+    PRIMARY KEY (source, source_id, ordinal)
+);
+CREATE INDEX IF NOT EXISTS {hnsw} ON {table} USING hnsw (embedding vector_cosine_ops);
+"""
+
+_DELETE = "DELETE FROM {table} WHERE source = %s AND source_id = %s"
+
+_INSERT = """
+INSERT INTO {table} (source, source_id, ordinal, text, position,
+                     country, language, document_type, date, embedding)
+VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s::vector)
+"""
+
+_SEARCH = """
+SELECT source, source_id, ordinal, text, position, country, language, document_type, date,
+       1 - (embedding <=> %(query)s::vector) AS score
+FROM {table}
+WHERE {where}
+ORDER BY embedding <=> %(query)s::vector
+LIMIT %(k)s
+"""
+
+
+class PgVectorSinkConfig(ComponentConfig):
+    #: A libpq connection string, e.g. `postgresql://user:password@localhost:5432/libai`.
+    #: Write `${PG_DSN}` in YAML so the password stays out of the file.
+    dsn: SecretStr
+    #: The table of Chunks. One table holds vectors from one embedder.
+    table: str = Field(default="libai_chunks", pattern=r"^[a-z_][a-z0-9_]{0,57}$")
+
+
+class PgVectorSink(BaseComponent[PgVectorSinkConfig]):
+    """Chunks in a Postgres table, searched by cosine distance with metadata filters.
+
+    Without the extra installed, building one raises ImportError, so a config
+    naming it fails when the Pipeline is built rather than mid-run.
+    """
+
+    def __init__(self, config: PgVectorSinkConfig) -> None:
+        super().__init__(config)
+        if _missing is not None:
+            raise ImportError(
+                "the 'pgvector' sink needs psycopg: pip install libai[pgvector]"
+            ) from _missing
+        self._connection: Connection[Any] | None = None
+        self._embedder: EmbedderIdentity | None = None  # None until the first write
+        self._lock = asyncio.Lock()
+
+    # -- the async face the Pipeline sees ---------------------------------------
+
+    async def open(self) -> None:
+        async with self._lock:
+            await asyncio.to_thread(self._open)
+
+    async def close(self) -> None:
+        connection, self._connection = self._connection, None
+        if connection is not None:
+            async with self._lock:
+                await asyncio.to_thread(connection.close)
+
+    async def replace(self, key: RecordKey, chunks: Sequence[EmbeddedChunk]) -> None:
+        async with self._lock:
+            await asyncio.to_thread(self._replace, key, chunks)
+
+    async def search(
+        self,
+        vector: Sequence[float],
+        k: int,
+        filters: SearchFilters | None = None,
+        *,
+        embedder: EmbedderIdentity,
+    ) -> Sequence[SearchHit]:
+        async with self._lock:
+            return await asyncio.to_thread(
+                self._search, vector, k, filters or SearchFilters(), embedder
+            )
+
+    # -- the work, in a worker thread -------------------------------------------
+
+    def _open(self) -> None:
+        connection = Connection.connect(self.config.dsn.get_secret_value(), autocommit=True)
+        try:
+            with connection.transaction():
+                connection.execute(_SCHEMA)
+            self._connection = connection
+            self._embedder = self._bound()
+        except BaseException:
+            self._connection = None
+            connection.close()
+            raise
+
+    def _replace(self, key: RecordKey, chunks: Sequence[EmbeddedChunk]) -> None:
+        if chunks:
+            bound = self._bind(chunks[0].embedder)
+            for item in chunks:
+                EmbedderMismatchError.check(bound, item.embedder, "write")
+        elif self._embedder is None:
+            return  # no table yet, so nothing to remove
+        db = self._db
+        with db.transaction():  # the Record's old Chunks go and its new ones arrive at once
+            db.execute(sql.SQL(_DELETE).format(table=self._table), (key.source, key.source_id))
+            if chunks:
+                with db.cursor() as cursor:
+                    cursor.executemany(
+                        sql.SQL(_INSERT).format(table=self._table), [_row(c) for c in chunks]
+                    )
+
+    def _search(
+        self,
+        vector: Sequence[float],
+        k: int,
+        filters: SearchFilters,
+        embedder: EmbedderIdentity,
+    ) -> list[SearchHit]:
+        if self._embedder is None:
+            return []  # nothing written yet, so nothing to compare with
+        EmbedderMismatchError.check(self._embedder, embedder, "search")
+        where, params = _where(filters)
+        query = sql.SQL(_SEARCH).format(table=self._table, where=where)
+        db = self._db
+        with db.transaction():
+            # Filter while walking the HNSW graph, not after: otherwise a filter could
+            # leave fewer than k hits although more Chunks match (pgvector 0.8).
+            db.execute("SET LOCAL hnsw.iterative_scan = strict_order")
+            rows = db.execute(query, {**params, "query": _vector(vector), "k": k}).fetchall()
+        return [_hit(row) for row in rows]
+
+    # -- the embedder binding (ADR 0003) -----------------------------------------
+
+    def _bound(self) -> EmbedderIdentity | None:
+        row = self._db.execute(_BOUND, (self.config.table,)).fetchone()
+        if row is None:
+            return None
+        provider, model, dimensions = row
+        return EmbedderIdentity(provider=provider, model=model, dimensions=dimensions)
+
+    def _bind(self, embedder: EmbedderIdentity) -> EmbedderIdentity:
+        """The embedder the table is bound to, binding it to `embedder` if it has none.
+
+        Another process may bind the same table at the same moment: whichever
+        row lands first wins, so the binding is read back rather than assumed.
+        """
+        if self._embedder is not None:
+            return self._embedder
+        db = self._db
+        with db.transaction():
+            db.execute(
+                _BIND,
+                (self.config.table, embedder.provider, embedder.model, embedder.dimensions),
+            )
+            bound = self._bound()
+            if bound is None:  # cannot happen: the row was just inserted or already there
+                raise RuntimeError(f"No embedder bound to {self.config.table}")
+            db.execute(
+                sql.SQL(_CHUNKS).format(
+                    table=self._table,
+                    hnsw=sql.Identifier(f"{self.config.table}_hnsw"),
+                    dimensions=sql.Literal(bound.dimensions),
+                )
+            )
+        self._embedder = bound
+        return bound
+
+    @property
+    def _db(self) -> Connection[Any]:
+        if self._connection is None:
+            raise RuntimeError(f"{type(self).__name__} is not open: use `async with` first")
+        return self._connection
+
+    @property
+    def _table(self) -> sql.Identifier:
+        return sql.Identifier(self.config.table)
+
+
+# -- rows ----------------------------------------------------------------------------
+
+
+def _row(item: EmbeddedChunk) -> tuple[Any, ...]:
+    chunk, fields = item.chunk, item.chunk.filters
+    return (
+        chunk.key.source,
+        chunk.key.source_id,
+        chunk.ordinal,
+        chunk.text,
+        chunk.position.model_dump_json(),
+        fields.country,
+        fields.language,
+        fields.document_type,
+        fields.date,
+        _vector(item.vector),
+    )
+
+
+def _hit(row: tuple[Any, ...]) -> SearchHit:
+    source, source_id, ordinal, text, position, country, language, document_type, day, score = row
+    chunk = Chunk(
+        key=RecordKey(source=source, source_id=source_id),
+        ordinal=ordinal,
+        text=text,
+        position=Position.model_validate(position),
+        filters=FilterFields(
+            country=country, language=language, document_type=document_type, date=day
+        ),
+    )
+    return SearchHit(chunk=chunk, score=float(score))
+
+
+def _vector(vector: Sequence[float]) -> str:
+    """pgvector's text form, `[1.0,2.0]`; the SQL casts it to `vector`."""
+    return "[" + ",".join(repr(float(x)) for x in vector) + "]"
+
+
+def _where(filters: SearchFilters) -> tuple[sql.Composable, dict[str, Any]]:
+    """The WHERE clause for `filters`, and its parameters: TRUE if none is set."""
+    clauses: list[sql.Composable] = [sql.SQL("TRUE")]
+    params: dict[str, Any] = {}
+    for column, allowed in (
+        ("source", filters.sources),
+        ("country", filters.countries),
+        ("language", filters.languages),
+        ("document_type", filters.document_types),
+    ):
+        if allowed:
+            clauses.append(
+                sql.SQL("{} = ANY({})").format(sql.Identifier(column), sql.Placeholder(column))
+            )
+            params[column] = list(allowed)
+    if filters.date_from is not None:
+        clauses.append(sql.SQL("date >= %(date_from)s"))
+        params["date_from"] = filters.date_from
+    if filters.date_to is not None:
+        clauses.append(sql.SQL("date <= %(date_to)s"))
+        params["date_to"] = filters.date_to
+    return sql.SQL(" AND ").join(clauses), params
