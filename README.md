@@ -22,6 +22,16 @@ using [PyMuPDF](https://pymupdf.readthedocs.io/) is an optional extra,
 **AGPL-3.0** (or a commercial licence from Artifex): software that ships with it, or offers
 it over a network, must be released under the AGPL too. That is why it is never required.
 
+## Local embeddings
+
+`pip install libai[sentence-transformers]`, then `embedder: {type: sentence_transformers}`
+embeds on this machine with
+[multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) (384
+dimensions; a French query finds an English Chunk). The model downloads from the Hugging
+Face Hub on first use. `model:` names another one; `batch_size:` sets how many texts go to
+it at once. E5's `query: `/`passage: ` prefixes are added for you; for other models set
+`query_prefix:` and `document_prefix:` if they expect some.
+
 ## Development
 
 ```sh

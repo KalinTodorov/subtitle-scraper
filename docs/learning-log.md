@@ -2,6 +2,14 @@
 
 What each piece of work taught, in a few lines. Decisions themselves live in `docs/adr/`.
 
+## 09: Sentence-transformers embedder (drafted by Claude; rewrite it in your own words)
+
+- **An optional dependency, the same way twice.** Like PyMuPDF, sentence-transformers is an extra: the module imports it with `importlib` in the constructor, so a config naming it fails at `build_pipeline()` with the install command, and the core never imports it.
+- **Constructor vs `open()`.** Loading the model takes seconds and hundreds of megabytes, so it happens in `open()`, in a thread. The cost is that `identity` (its dimensions come from the model) and `count_tokens` only work while the embedder is open, which the Pipeline guarantees.
+- **The model's quirks stay inside the adapter.** E5 expects `query: ` and `passage: ` before its inputs. Callers and the Embedder Protocol never see that: `embed_query` and `embed_documents` already say which is which.
+- **Counting what the model really sees.** `count_tokens` includes the passage prefix and the special tokens, so a Chunk sized to the model's `max_seq_length` is never truncated (ADR 0008's whole point).
+- **Batching for the event loop too.** Each batch is its own `asyncio.to_thread` call, so a long Record does not hold the loop for the whole encode.
+
 ## 08: PageAwareChunker (drafted by Claude; rewrite it in your own words)
 
 - **The Protocol did not change, but the contract did.** `Chunker.chunk(record, content)` stayed the same. What changed was the `ChunkerContract`'s idea of a correct Position: it used to demand that a Chunk lie in *one* section, which made a page-spanning Chunk impossible by definition. A contract suite encodes assumptions as well as rules, and a new implementation can expose one.

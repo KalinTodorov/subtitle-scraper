@@ -72,7 +72,10 @@ def test_unknown_component_type_lists_the_known_ones(tmp_path: Path) -> None:
     config = YAML.replace("${SOURCE_NAME}", "x").replace("${DOCS_DIR}", ".")
     config = config.replace("{type: fake}", "{type: telepathy}")
 
-    with pytest.raises(ConfigError, match=r"embedder: unknown type 'telepathy' \(known: fake\)"):
+    with pytest.raises(
+        ConfigError,
+        match=r"embedder: unknown type 'telepathy' \(known: fake, sentence_transformers\)",
+    ):
         build_pipeline(write_config(tmp_path, config))
 
 

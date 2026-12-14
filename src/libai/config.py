@@ -38,6 +38,10 @@ from libai.core import (
     Tokenizer,
 )
 from libai.embedders.fake import FakeEmbedder, FakeEmbedderConfig
+from libai.embedders.sentence_transformers import (
+    SentenceTransformerEmbedder,
+    SentenceTransformerEmbedderConfig,
+)
 from libai.extractors.pdf import PdfExtractor, PdfExtractorConfig
 from libai.extractors.pymupdf import PyMuPdfExtractor, PyMuPdfExtractorConfig
 from libai.extractors.router import ExtractorRouter
@@ -178,6 +182,9 @@ CHUNKERS.register(
 )
 CHUNKERS.register("router", ChunkerRouterConfig, _build_chunker_router)
 EMBEDDERS.register("fake", FakeEmbedderConfig, FakeEmbedder)
+EMBEDDERS.register(
+    "sentence_transformers", SentenceTransformerEmbedderConfig, SentenceTransformerEmbedder
+)
 SINKS.register("memory", MemorySinkConfig, MemorySink)
 STATE_STORES.register("memory", MemoryStateStoreConfig, MemoryStateStore)
 STATE_STORES.register("sqlite", SqliteStateStoreConfig, SqliteStateStore)

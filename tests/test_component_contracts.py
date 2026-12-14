@@ -15,6 +15,10 @@ from libai.chunkers.whole import WholeRecordChunker, WholeRecordChunkerConfig
 from libai.connectors.files import FileConnector, FileConnectorConfig
 from libai.core import Chunker, Connector, Embedder, Extractor, Record, Sink, StateStore
 from libai.embedders.fake import FakeEmbedder, FakeEmbedderConfig
+from libai.embedders.sentence_transformers import (
+    SentenceTransformerEmbedder,
+    SentenceTransformerEmbedderConfig,
+)
 from libai.extractors.pdf import PdfExtractor, PdfExtractorConfig
 from libai.extractors.pymupdf import PyMuPdfExtractor, PyMuPdfExtractorConfig
 from libai.extractors.router import ExtractorRouter
@@ -142,6 +146,15 @@ class TestFakeEmbedder(EmbedderContract):
     @pytest.fixture
     def embedder(self) -> Embedder:
         return FakeEmbedder(FakeEmbedderConfig(dimensions=64))
+
+
+class TestSentenceTransformerEmbedder(EmbedderContract):
+    @pytest.fixture
+    def embedder(self) -> Embedder:
+        pytest.importorskip(
+            "sentence_transformers", reason="needs the optional extra libai[sentence-transformers]"
+        )
+        return SentenceTransformerEmbedder(SentenceTransformerEmbedderConfig(batch_size=2))
 
 
 class TestTextExtractor(ExtractorContract):

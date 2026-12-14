@@ -23,6 +23,11 @@ chunker:
 embedder:
   type: fake                  # deterministic bag-of-words; no model download
   dimensions: 256
+  # Real multilingual embeddings, on this machine (needs libai[sentence-transformers];
+  # the model, about 470 MB, downloads on first use):
+  #   type: sentence_transformers
+  #   model: intfloat/multilingual-e5-small
+  #   batch_size: 32
 sinks:
   - type: memory
     path: .libai/index.json   # snapshot so `search` can see what `ingest` wrote
