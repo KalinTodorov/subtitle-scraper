@@ -86,3 +86,13 @@ async def test_opening_it_opens_and_closes_both_extractors() -> None:
         assert (primary.calls, secondary.calls) == (["open"], ["open"])
 
     assert (primary.calls, secondary.calls) == (["open", "close"], ["open", "close"])
+
+
+async def test_a_secondary_that_finds_no_text_fails_too() -> None:
+    """Blank Content would replace a Record's Chunks with none: that is a failure, not a success."""
+    blank = content_of("  ")
+
+    with pytest.raises(ExtractionError, match=r"(?s)Data format error.*no text"):
+        await FallbackExtractor(Stub(ValueError("Data format error")), Stub(blank)).extract(
+            RECORD, b"%PDF-"
+        )

@@ -142,7 +142,7 @@ class DocumentsReportsConnector(BaseComponent[DocumentsReportsConnectorConfig]):
             rows = self.config.page_size
             if limit is not None:
                 rows = min(rows, limit - len(seen))
-            response = await self._get(self.config.base_url, params=self._query(offset, rows))
+            response = await self._http.get(self.config.base_url, params=self._query(offset, rows))
             total, entries = _search_page(response)
             for entry in entries:
                 record = self._record(entry)
@@ -158,7 +158,7 @@ class DocumentsReportsConnector(BaseComponent[DocumentsReportsConnectorConfig]):
 
     async def load(self, record: Record) -> bytes:
         """Download the Document's PDF. The catalog links to http, which redirects to https."""
-        response = await self._get(record.content_ref)
+        response = await self._http.get(record.content_ref)
         if not response.content.startswith(b"%PDF-"):  # the firewall's block page, say
             start = response.text[:80].strip()
             raise ConnectorError(f"{record.content_ref} is not a PDF: {start!r}")
@@ -224,11 +224,6 @@ class DocumentsReportsConnector(BaseComponent[DocumentsReportsConnectorConfig]):
             },
             provenance=Provenance(fetched_at=datetime.now(UTC), fetched_by="documents_reports"),
         )
-
-    async def _get(self, url: str, params: dict[str, str | int] | None = None) -> httpx.Response:
-        if not self._http.is_open:
-            raise RuntimeError(f"{self!r} is not open: use it inside `async with`")
-        return await self._http.get(url, params=params)
 
     def _filter_country(self, countries: list[str]) -> str | None:
         """The one country search filters this Document by.

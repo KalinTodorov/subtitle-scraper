@@ -12,8 +12,6 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from types import TracebackType
-from typing import Self
 
 from pydantic import NonNegativeFloat, NonNegativeInt, PositiveFloat
 
@@ -89,22 +87,6 @@ class PacedHttpClient:
         if self._client_or_none is not None:
             await self._client_or_none.aclose()
             self._client_or_none = None
-
-    async def __aenter__(self) -> Self:
-        await self.open()
-        return self
-
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        tb: TracebackType | None,
-    ) -> None:
-        await self.close()
-
-    @property
-    def is_open(self) -> bool:
-        return self._client_or_none is not None
 
     async def get(self, url: str, params: dict[str, str | int] | None = None) -> httpx.Response:
         """A successful GET, retrying rate limits and transient failures.

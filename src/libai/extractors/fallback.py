@@ -14,8 +14,10 @@ logger = logging.getLogger(__name__)
 class FallbackExtractor(Composite):
     """Extracts with `primary`; falls back to `secondary` when the primary fails.
 
-    The primary fails when it raises, or when its Content has no text (a
-    scanned PDF with no text layer, say): there would be nothing to chunk.
+    An extractor fails when it raises, or when its Content has no text (a
+    scanned PDF with no text layer, say): there would be nothing to chunk, and
+    the Record's Chunks would be replaced with none. If the secondary fails
+    too, ExtractionError gives both reasons.
     The Pipeline opens only this extractor, so it opens both of its own.
     """
 
@@ -34,14 +36,22 @@ class FallbackExtractor(Composite):
             reason = "it found no text"
         logger.warning("Record %s: primary extractor failed (%s); falling back", record.key, reason)
         try:
-            return await self.secondary.extract(record, payload)
+            content = await self.secondary.extract(record, payload)
         except Exception as exc:
             raise ExtractionError(
                 f"Both extractors failed. Primary: {reason}. Secondary: {type(exc).__name__}: {exc}"
             ) from exc
+        if not _has_text(content):
+            raise ExtractionError(
+                f"Both extractors failed. Primary: {reason}. Secondary: it found no text"
+            )
+        return content
 
     def children(self) -> Iterable[object]:
         return (self.primary, self.secondary)
+
+    def __repr__(self) -> str:
+        return f"FallbackExtractor({self.primary!r}, {self.secondary!r})"
 
 
 def _has_text(content: Content) -> bool:

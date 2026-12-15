@@ -119,7 +119,7 @@ code 1 when any Record failed.
 libai/
   core/         models + Protocols + optional BaseComponent      ← depends on nothing in libai
   connectors/   extractors/   chunkers/   embedders/   sinks/   state/
-                concrete components                              ← depend on core only
+                concrete components                              ← depend on core (and http, for those that use it)
   pipeline.py   orchestration                                    ← depends on core, and report for the RunReport it returns
   report.py     RunReport: an observer summing up a run          ← depends on core only
   http.py       PacedHttpClient: paced, retried GETs              ← depends on core only; shared by the World Bank components
@@ -179,7 +179,7 @@ an async context manager.
 
 Components that hold resources (files, connections, clients) are async context managers.
 `Pipeline.__aenter__` enters every component that is one, with `open_components()` (an
-`AsyncExitStack`; `ExtractorRouter` opens its extractors the same way), and
+`AsyncExitStack`; `ExtractorRouter` and `FallbackExtractor` open their extractors the same way), and
 `__aexit__` closes them in reverse order, even if the run failed. `run()` and `search()` open
 the Pipeline themselves when the caller has not. `MemorySink` uses this to load its JSON
 snapshot on open and write it on close, `SqliteStateStore` to open its database, and

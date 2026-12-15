@@ -87,3 +87,18 @@ name = "core imports nothing else from libai"
 type = "forbidden"
 source_modules = ["libai.core"]
 forbidden_modules = ["libai.*"]
+
+[[tool.importlinter.contracts]]
+name = "http, shared by components, imports none of them"
+type = "forbidden"
+source_modules = ["libai.http"]
+forbidden_modules = [
+    "libai.connectors",
+    "libai.extractors",
+    "libai.chunkers",
+    "libai.embedders",
+    "libai.sinks",
+    "libai.state",
+    "libai.pipeline",
+    "libai.config",
+]

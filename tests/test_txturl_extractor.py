@@ -175,3 +175,14 @@ def test_a_fallback_needs_both_extractors() -> None:
 
     with pytest.raises(ConfigError, match="secondary"):
         build_pipeline(config)
+
+
+async def test_a_byte_order_mark_is_not_part_of_the_text() -> None:
+    api = FakeDocumentsApi()
+    record = await big_sisters(api)
+    api.failures = [httpx.Response(200, content="﻿Big Sisters".encode())]
+
+    async with make_extractor(api) as extractor:
+        content = await extractor.extract(record, b"")
+
+    assert content.sections[0].text == "Big Sisters"

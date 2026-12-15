@@ -62,5 +62,5 @@ class TxtUrlExtractor(BaseComponent[TxtUrlExtractorConfig]):
         if "html" in response.headers.get("content-type", ""):  # the firewall's block page
             start = response.text[:80].strip()
             raise ExtractionError(f"{url} is not a text file: {start!r}")
-        text = response.text.replace("\r\n", "\n").replace("\r", "\n")
+        text = response.text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
         return Content(sections=(Section(text=text, position=Position(start=0, end=len(text))),))
