@@ -41,7 +41,7 @@ _Avoid_: text, body, parsed document
 ## Operations
 
 **Fingerprint**:
-A cheap marker of a **Record**'s version, supplied by its **Source** (for example a last-modified date). If it hasn't changed, the Record is skipped before anything is downloaded.
+A cheap marker of a **Record**'s version, supplied by its **Source** (for example a last-modified date), or worked out from what its Source lists when it supplies none (a hash of an **Indicator**'s entry). If it hasn't changed, the Record is skipped before anything is downloaded.
 _Avoid_: version, etag (specific mechanisms of a Fingerprint)
 
 **Content Hash**:

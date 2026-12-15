@@ -16,9 +16,14 @@ from typing import Any
 import httpx
 import pytest
 from metadataschemas.indicator_schema import TimeseriesSchema
+from test_documents_reports_connector import FakeDocumentsApi
 
 from libai import build_pipeline
 from libai.config import CONNECTORS
+from libai.connectors.documents_reports import (
+    DocumentsReportsConnector,
+    DocumentsReportsConnectorConfig,
+)
 from libai.connectors.wdi import WdiIndicatorConnector, WdiIndicatorConnectorConfig
 from libai.core import Connector, ConnectorError, FilterFields, Record, SearchFilters
 from libai.testing import ConnectorContract
@@ -215,6 +220,15 @@ async def test_stops_at_max_records_without_asking_for_more_pages() -> None:
     assert len(api.requests) == 1
 
 
+async def test_asks_for_no_more_indicators_than_max_records() -> None:
+    api = FakeWdiApi()
+
+    records = await fetch_all(make_connector(api, max_records=1, page_size=1000))
+
+    assert len(records) == 1
+    assert api.requests[0].url.params["per_page"] == "1"
+
+
 async def test_an_indicator_repeated_on_the_next_page_is_yielded_once() -> None:
     api = FakeWdiApi()
     first_page = json.loads(api.pages[1])
@@ -258,55 +272,86 @@ def recorded_wdi() -> Iterator[FakeWdiApi]:
     CONNECTORS.unregister("wdi_recorded")
 
 
-async def test_indicators_are_one_chunk_each_searchable_beside_other_sources(
-    recorded_wdi: FakeWdiApi, tmp_path: Path
-) -> None:
-    notes = tmp_path / "notes"
-    notes.mkdir()
-    (notes / "harvest.txt").write_text("A field note on the maize harvest in Kenya.\n\n" * 3)
-    pipeline = build_pipeline(
-        {
-            "sources": [
-                {"type": "wdi_recorded", "page_size": 2},
-                {"type": "files", "path": str(notes)},
-            ],
-            "extractor": {
-                "type": "router",
-                "routes": {
-                    "text/plain": {"type": "text"},
-                    "text/x-wdi-indicator": {"type": "text"},
-                },
-            },
-            "chunker": {
-                "type": "router",
-                "routes": {"text/x-wdi-indicator": {"type": "whole", "max_tokens": 512}},
-                "default": {"type": "recursive", "max_tokens": 10, "overlap": 0},
-            },
-            "embedder": {"type": "fake"},
-            "sinks": [{"type": "memory"}],
-        }
+@pytest.fixture
+def recorded_documents() -> Iterator[FakeDocumentsApi]:
+    """A `documents_recorded` source type: Documents & Reports, from ticket 13's fake API."""
+    api = FakeDocumentsApi()
+    CONNECTORS.register(
+        "documents_recorded",
+        DocumentsReportsConnectorConfig,
+        lambda config: DocumentsReportsConnector(
+            config, transport=api.transport, sleep=Sleeps(), clock=lambda: 0.0
+        ),
     )
+    yield api
+    CONNECTORS.unregister("documents_recorded")
+
+
+def indicators_and_documents() -> dict[str, Any]:
+    return {
+        "sources": [
+            {"type": "wdi_recorded", "page_size": 2},
+            {"type": "documents_recorded", "page_size": 2, "min_interval": 0},
+        ],
+        "extractor": {
+            "type": "router",
+            "routes": {
+                "application/pdf": {"type": "pdf"},
+                "text/x-wdi-indicator": {"type": "text"},
+            },
+        },
+        "chunker": {
+            "type": "router",
+            "routes": {"text/x-wdi-indicator": {"type": "whole", "max_tokens": 512}},
+            "default": {"type": "recursive", "max_tokens": 200, "overlap": 0},
+        },
+        "embedder": {"type": "fake"},
+        "sinks": [{"type": "memory"}],
+    }
+
+
+async def test_indicators_are_one_chunk_each_searchable_beside_documents(
+    recorded_wdi: FakeWdiApi, recorded_documents: FakeDocumentsApi
+) -> None:
+    pipeline = build_pipeline(indicators_and_documents())
 
     report = await pipeline.run()
-    assert (report.ingested, report.failed) == (4, [])
+    assert (report.ingested, report.failed) == (3 + 3, [])
 
     hits = await pipeline.search("agricultural land arable crops pasture", k=50)
     by_source: dict[str, list[str]] = {}
     for hit in hits:
         by_source.setdefault(hit.chunk.key.source, []).append(hit.chunk.key.source_id)
-    # The WholeRecordChunker gave each indicator one Chunk; the file was cut in several.
+    # The WholeRecordChunker gave each indicator one Chunk, beside the Documents' Chunks.
     assert sorted(by_source["wdi-indicators"]) == [
         "AG.CON.FERT.PT.ZS",
         "AG.CON.FERT.ZS",
         "AG.LND.AGRI.K2",
     ]
-    assert len(by_source["files"]) > 1
+    assert set(by_source["documents-reports"]) == {"32638295", "32516723", "32489636"}
     assert hits[0].chunk.key.source_id == "AG.LND.AGRI.K2"
     assert hits[0].chunk.text.startswith("Agricultural land (sq. km)\nIndicator AG.LND.AGRI.K2")
 
-    only_indicators = SearchFilters(sources=["wdi-indicators"])
-    hits = await pipeline.search("maize harvest", k=50, filters=only_indicators)
-    assert {hit.chunk.key.source for hit in hits} == {"wdi-indicators"}
+    only_documents = SearchFilters(sources=["documents-reports"])
+    hits = await pipeline.search("agricultural land", k=50, filters=only_documents)
+    assert {hit.chunk.key.source for hit in hits} == {"documents-reports"}
+
+
+async def test_a_pipeline_reingests_only_the_indicators_whose_entry_changed(
+    recorded_wdi: FakeWdiApi, recorded_documents: FakeDocumentsApi
+) -> None:
+    pipeline = build_pipeline(indicators_and_documents())
+    await pipeline.run()
+
+    unchanged = await pipeline.run()
+    assert (unchanged.skipped, unchanged.ingested) == (6, 0)
+
+    edit_entry(recorded_wdi, 1, 1, sourceNote="A new definition of fertilizer consumption.")
+    changed = await pipeline.run()
+    assert (changed.skipped, changed.ingested) == (5, 1)
+    hits = await pipeline.search("new definition of fertilizer", k=1)
+    assert hits[0].chunk.key.source_id == "AG.CON.FERT.ZS"
+    assert "A new definition of fertilizer consumption." in hits[0].chunk.text
 
 
 def test_the_config_names_the_wdi_source_type() -> None:

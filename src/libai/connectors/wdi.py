@@ -14,6 +14,7 @@ import json
 import logging
 import time
 from collections.abc import AsyncIterator, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -46,7 +47,10 @@ class WdiIndicatorConnectorConfig(PacedHttpConfig):
     #: The API's id of the database the indicators come from: 2 is the World
     #: Development Indicators.
     database: PositiveInt = 2
-    #: At most this many indicators, in the API's order. Unset: every one.
+    #: At most this many indicators, the first by code. Unset: every one. An
+    #: indicator added with a code that sorts earlier pushes the last one out of a
+    #: capped Source, and the Pipeline then removes it like any Record gone from
+    #: its Source (ADR 0006).
     max_records: PositiveInt | None = None
     #: Indicators per API request (`per_page`).
     page_size: PositiveInt = Field(default=1000, le=20000)
@@ -99,11 +103,13 @@ class WdiIndicatorConnector(BaseComponent[WdiIndicatorConnectorConfig]):
         url = f"{self.config.base_url}/source/{self.config.database}/indicator"
         limit = self.config.max_records
         seen: set[str] = set()
+        # Pages are numbered, not offset, so every page must be the same size.
+        per_page = min(self.config.page_size, limit or self.config.page_size)
         page = 1
         while True:
             params: dict[str, str | int] = {
                 "format": "json",
-                "per_page": self.config.page_size,
+                "per_page": per_page,
                 "page": page,
             }
             pages, entries = _indicator_page(await self._http.get(url, params=params))
@@ -130,16 +136,18 @@ class WdiIndicatorConnector(BaseComponent[WdiIndicatorConnectorConfig]):
 
     def _record(self, entry: dict[str, Any]) -> Record | None:
         """The Record for an indicator entry, or None (logged) for one that cannot be one."""
-        code = _text(entry.get("id"))
-        if code is None:
+        indicator = _Indicator.from_entry(entry)
+        if indicator is None:
             logger.warning("Skipping an indicator with no id: %.200r", entry)
             return None
         try:
-            schema = timeseries_schema(entry)
+            schema = indicator.timeseries_schema()
         except ValidationError as exc:
-            logger.warning("Skipping indicator %s: its metadata does not fit: %s", code, exc)
+            logger.warning(
+                "Skipping indicator %s: its metadata does not fit: %s", indicator.code, exc
+            )
             return None
-        source = _mapping(entry.get("source"))
+        code = indicator.code
         return Record(
             key=RecordKey(source=self.source, source_id=code),
             content_ref=f"{self.config.base_url}/indicator/{code}",
@@ -149,12 +157,12 @@ class WdiIndicatorConnector(BaseComponent[WdiIndicatorConnectorConfig]):
                 # The filter fields (FilterFields reads them under these keys): the
                 # API answers in English, and an indicator has no one country or date.
                 "language": LANGUAGE,
-                "name": _text(entry.get("name")) or code,
-                "unit": _text(entry.get("unit")),
-                "topics": _topics(entry.get("topics")),
-                "definition": _text(entry.get("sourceNote")),
-                "source_organization": _text(entry.get("sourceOrganization")),
-                "database": _text(source.get("value")),
+                "name": indicator.name,
+                "unit": indicator.unit,
+                "topics": [name for _, name in indicator.topics],
+                "definition": indicator.definition,
+                "source_organization": indicator.organization,
+                "database": indicator.database,
                 "url": f"{DATA_URL}/{code}",
                 "schema_metadata": schema,
             },
@@ -162,34 +170,67 @@ class WdiIndicatorConnector(BaseComponent[WdiIndicatorConnectorConfig]):
         )
 
 
-def timeseries_schema(entry: dict[str, Any]) -> TimeseriesSchema:
-    """An indicator entry as metadataschemas' TimeseriesSchema (ADR 0002).
+@dataclass(frozen=True)
+class _Indicator:
+    """One entry of the API's indicator list, read once: text trimmed, blanks as None."""
 
-    Raises pydantic's ValidationError for an entry the schema refuses.
-    """
-    from metadataschemas.indicator_schema import TimeseriesSchema
+    code: str
+    name: str
+    unit: str | None
+    #: (id, name) of each topic. WDI pads some names with spaces, and some
+    #: indicators have none.
+    topics: tuple[tuple[object, str], ...]
+    definition: str | None
+    organization: str | None
+    #: The database's id and name, as the API gives them: `{"id": "2", "value": ...}`.
+    database_id: object
+    database: str | None
 
-    code = str(entry["id"]).strip()
-    source = _mapping(entry.get("source"))
-    topics = _topic_entries(entry.get("topics"))
-    organization = _text(entry.get("sourceOrganization"))
-    database = _text(source.get("value"))
-    return TimeseriesSchema(
-        series_description={
-            "idno": code,
-            "name": _text(entry.get("name")) or code,
-            "databases": [{"id": source.get("id"), "name": database}] if database else [],
-            "measurement_unit": _text(entry.get("unit")),
-            "definition_long": _text(entry.get("sourceNote")),
-            "topics": [
-                {"id": topic.get("id"), "name": name}
-                for topic in topics
-                if (name := _text(topic.get("value")))
-            ],
-            "sources": [{"name": organization}] if organization else [],
-            "languages": [{"name": LANGUAGE, "code": "en"}],
-        }
-    )
+    @classmethod
+    def from_entry(cls, entry: dict[str, Any]) -> _Indicator | None:
+        """The indicator in an entry, or None for an entry with no id."""
+        code = _text(entry.get("id"))
+        if code is None:
+            return None
+        source = entry.get("source")
+        source = source if isinstance(source, dict) else {}
+        topics = entry.get("topics")
+        return cls(
+            code=code,
+            name=_text(entry.get("name")) or code,
+            unit=_text(entry.get("unit")),
+            topics=tuple(
+                (topic.get("id"), name)
+                for topic in (topics if isinstance(topics, list) else [])
+                if isinstance(topic, dict) and (name := _text(topic.get("value")))
+            ),
+            definition=_text(entry.get("sourceNote")),
+            organization=_text(entry.get("sourceOrganization")),
+            database_id=source.get("id"),
+            database=_text(source.get("value")),
+        )
+
+    def timeseries_schema(self) -> TimeseriesSchema:
+        """This indicator as metadataschemas' TimeseriesSchema (ADR 0002).
+
+        Raises pydantic's ValidationError for an entry the schema refuses.
+        """
+        from metadataschemas.indicator_schema import TimeseriesSchema
+
+        return TimeseriesSchema(
+            series_description={
+                "idno": self.code,
+                "name": self.name,
+                "databases": (
+                    [{"id": self.database_id, "name": self.database}] if self.database else []
+                ),
+                "measurement_unit": self.unit,
+                "definition_long": self.definition,
+                "topics": [{"id": topic_id, "name": name} for topic_id, name in self.topics],
+                "sources": [{"name": self.organization}] if self.organization else [],
+                "languages": [{"name": LANGUAGE, "code": "en"}],
+            }
+        )
 
 
 def indicator_text(code: str, metadata: Mapping[str, Any]) -> str:
@@ -218,24 +259,9 @@ def _fingerprint(entry: dict[str, Any]) -> str:
 
 def _text(value: object) -> str | None:
     """A string field without surrounding whitespace, or None when there is no text."""
-    return value.strip() or None if isinstance(value, str) else None
-
-
-def _topics(value: object) -> list[str]:
-    """The topic names of `[{"id": "1", "value": "Agriculture & Rural Development  "}]`."""
-    names = (_text(topic.get("value")) for topic in _topic_entries(value))
-    return [name for name in names if name]
-
-
-def _topic_entries(value: object) -> list[dict[str, Any]]:
-    """The topics of an entry: a list of `{"id", "value"}`, or nothing (WDI sends `[]`)."""
-    if not isinstance(value, list):
-        return []
-    return [topic for topic in value if isinstance(topic, dict)]
-
-
-def _mapping(value: object) -> dict[str, Any]:
-    return value if isinstance(value, dict) else {}
+    if not isinstance(value, str):
+        return None
+    return value.strip() or None
 
 
 def _indicator_page(response: httpx.Response) -> tuple[int, list[dict[str, Any]]]:

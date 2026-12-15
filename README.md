@@ -77,10 +77,11 @@ Each indicator is one Record keyed by its code (`SP.POP.TOTL`): its metadata, no
 points. The list the API pages through already holds everything about an indicator, so
 `load()` downloads nothing: it writes the name, code, topics, definition and source as
 text. The API dates no indicator, so the Fingerprint is a hash of its entry, and an
-indicator that a new release leaves alone is skipped. The metadata holds `name`, `topics`,
-`url` (its page on data.worldbank.org) and a typed `TimeseriesSchema` as `schema_metadata`.
+indicator that a new release leaves alone is skipped. The metadata holds `name`, `unit`, `topics`,
+`definition`, `source_organization`, `database`, `url` (its page on data.worldbank.org) and
+a typed `TimeseriesSchema` as `schema_metadata`.
 Its MIME type, `text/x-wdi-indicator`, lets the routers keep indicators whole while other
-text is cut. A few definitions run past 400 words; with a model that counts more tokens than
+text is cut. A few definitions run past 400 words (about 1% of WDI's, on the live API in December 2026); with a model that counts more tokens than
 words, those exceed `max_tokens` and become Failed Records rather than being cut short.
 
 ## PDF extraction and licensing
