@@ -5,7 +5,7 @@ retrieval API), where they match, where they differ and why. Terms in **bold** a
 [GLOSSARY.md](../GLOSSARY.md); the design is in [architecture.md](architecture.md).
 
 LlamaIndex is a general framework: any reader, any order of transformations, any store, and an
-LLM layer on top. LibAI does one job, keeping indexes in line with changing Sources, and gives up
+LLM layer on top. LibAI does one job, keeping **Sinks** in line with changing **Sources**, and gives up
 some of that flexibility to make the job checkable: typed stages, a fixed order, a contract per
 stage. Most differences below come from that trade.
 
@@ -13,32 +13,33 @@ stage. Most differences below come from that trade.
 
 | LibAI | LlamaIndex | Match |
 |---|---|---|
-| `Connector` (`fetch()` + `load(record)`) | `BaseReader` (`load_data()`, `lazy_load_data()`) | Partly. A reader returns Documents with their text already read. |
-| `Record` | `Document` | Partly. A Record has no payload until `load()`; a Document holds its text. |
+| **Connector** (`fetch()` + `load(record)`) | `BaseReader` (`load_data()`, `lazy_load_data()`) | Partly. A reader returns Documents with their text already read. |
+| **Record** | `Document` | Partly. A Record has no payload until `load()`; a Document holds its text. |
 | `RecordKey` (`source` + `source_id`) | `Document.id_` / `ref_doc_id` | Partly. LlamaIndex ids have no Source part. |
 | `Extractor`, `ExtractorRouter` (by MIME type) | The reader itself; `SimpleDirectoryReader(file_extractor={".pdf": ...})` (by file extension) | Different split. |
 | `Content` / `Section` / `Position` | The Document's `text` and `metadata` (`page_label`, say) | Partly. LlamaIndex has no structured, offset-checked Content. |
 | `Chunker` | `NodeParser` / `TextSplitter` | Yes. |
-| `FixedSizeChunker`, `RecursiveTokenChunker` | `TokenTextSplitter`, `SentenceSplitter` | Yes. |
+| `RecursiveTokenChunker` | `SentenceSplitter` (tokens, cut at paragraphs, then sentences) | Yes. |
+| `FixedSizeChunker` (characters) | `TokenTextSplitter` (tokens) | Roughly: both cut fixed windows with overlap, in different units. |
 | `PageAwareChunker` | None built in; PDF readers emit one Document per page, so splitters never cross a page | No. |
 | `ChunkerRouter`, `ExtractorRouter` | None built in; you write a routing transformation | No. |
-| `Chunk` (key, ordinal, Position) | `TextNode` (`ref_doc_id`, `PREVIOUS`/`NEXT` relationships, `start_char_idx`/`end_char_idx`) | Yes. |
+| **Chunk** (key, ordinal, **Position**) | `TextNode` (`ref_doc_id`, `PREVIOUS`/`NEXT` relationships, `start_char_idx`/`end_char_idx`) | Yes. |
 | `Embedder` (`embed_documents`, `embed_query`, `identity`) | `BaseEmbedding` (`get_text_embedding_batch`, `get_query_embedding`, `model_name`) | Yes, apart from `identity`. |
 | `BatchingEmbedder` | `embed_batch_size` on the embedding | Partly. LlamaIndex batches one caller's texts; LibAI also batches across Records processed at once. |
 | `Tokenizer` (the Embedder counts its own tokens) | `Settings.tokenizer` (tiktoken by default) handed to splitters | Different. |
-| `Sink` (`replace(key, chunks)`) | `BasePydanticVectorStore` (`add(nodes)`, `delete(ref_doc_id)`) | Partly. |
+| **Sink** (`replace(key, chunks)`) | `BasePydanticVectorStore` (`add(nodes)`, `delete(ref_doc_id)`) | Partly. |
 | `Searchable` (`search(vector, k, filters, embedder=...)`) | `VectorStore.query(VectorStoreQuery)` | Yes, apart from the embedder check. |
 | `SearchFilters` / `FilterFields` | `MetadataFilters` | Partly. LlamaIndex filters any metadata key; LibAI a fixed set. |
 | `Neo4jSink` (`RecordAware`, `Explorable`) | `PropertyGraphIndex` over `Neo4jPropertyGraphStore` | Same store, different source of edges. |
 | `MentionFinder` / `IndicatorNameMatcher` | KG extractors (`SimpleLLMPathExtractor`, `SchemaLLMPathExtractor`) | Same role. LlamaIndex's default uses an LLM. |
-| `Pipeline` | `IngestionPipeline` | Yes. |
+| `Pipeline` (an **Ingestion Run** is `run()`) | `IngestionPipeline` | Yes. |
 | `StateStore` | The pipeline's `docstore` (document hashes) | Partly. |
 | **Fingerprint** skip | None | No. |
-| **Content Hash** skip | Docstore hash check (`DocstoreStrategy.UPSERTS`) | Yes. |
+| **Content Hash** skip | Docstore hash check (`DocstoreStrategy.UPSERTS`) | Partly. The hash covers text and metadata, and needs stable ids (`filename_as_id=True`). |
 | Removal of Records gone from a Source | `DocstoreStrategy.UPSERTS_AND_DELETE` | Yes. |
 | `concurrency: N` | `IngestionPipeline.run(num_workers=N)` | Partly. LlamaIndex uses processes per batch of nodes; LibAI tasks per Record. |
 | Events + `Observer`, `RunReport` | Callback manager / the instrumentation module (events, span handlers) | Same idea, different purpose. |
-| **Failed Record**, `Pipeline.retry(run_id)` | None; an error stops `run()` | No. |
+| **Failed Record**, `Pipeline.retry(run_id)` | None; a reader skips a file it cannot read, a transformation error stops `run()` | No. |
 | `config.py` (YAML, `Registry` per stage) | Python code and the global `Settings` | Different. |
 | Contract suites (`libai.testing`) | Each integration's own tests | No shared suite. |
 | `Pipeline.search` | `VectorIndexRetriever` | Yes. |
@@ -51,8 +52,10 @@ stage. Most differences below come from that trade.
 learn that nothing changed it has already downloaded and parsed it. A LibAI Record only points at
 its payload, and the Pipeline asks the StateStore about its **Fingerprint** before calling
 `load()`. With World Bank PDFs of tens of megabytes, a run over an unchanged catalog then
-downloads nothing. LlamaIndex's docstore check is LibAI's second check, the **Content
-Hash**, which spares embedding but not downloading.
+downloads nothing. LlamaIndex's docstore check is closest to LibAI's second check, the **Content
+Hash**, which spares embedding but not downloading. It hashes the Document's metadata as well
+as its text, and `SimpleDirectoryReader` puts the file's modification date and size in the
+metadata, so a file touched but not edited is embedded again; LibAI hashes only the Content.
 
 **Reading and extracting are separate stages.** In LlamaIndex the reader both fetches and
 parses, and `file_extractor` picks a parser by file extension. LibAI keeps "where does it come
@@ -92,9 +95,12 @@ node crosses a page break. The `PageAwareChunker` cuts the pages as one stream a
 `page`–`page_end` (ADR 0009). The evaluation found this did not help on World Bank reports
 (see the learning log, ticket 20), which is a point for LlamaIndex's simpler default.
 
-**Failure is per Record.** One bad PDF stops a LlamaIndex `run()`. In LibAI it becomes a **Failed
-Record** with its stage and reason, the run goes on, the next run retries it with no bookkeeping,
-and `retry(run_id)` retries only those Records. Over thousands of catalog entries, some always fail.
+**Failure is per Record, and kept.** `SimpleDirectoryReader` by default warns about a file it
+cannot read and leaves it out; an error in a transformation or the embedding stops
+`IngestionPipeline.run()`. Either way nothing remembers what failed. In LibAI a Record that fails
+at any stage becomes a **Failed Record** with its stage and reason, the run goes on, the next run
+retries it with no bookkeeping, and `retry(run_id)` retries only those Records. Over thousands of
+catalog entries, some always fail.
 
 **Events are kept, not only observed.** LlamaIndex's instrumentation is for tracing and
 debugging, and what it emits is gone unless a handler keeps it. LibAI's events are part of the

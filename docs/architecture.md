@@ -230,14 +230,14 @@ the fake embedder run on the event loop, so they never overlap with each other.
 `libai.evaluation` scores any search, a function from a query and `k` to `SearchHit`s
 (`Pipeline.search`, say), against `LabelledQuestion`s. A label names the Record that answers
 the question and one or more evidence quotes from its Content, never a Chunk. A hit is relevant
-when its Chunk comes from that Record and holds a quote (`is_evidence`, ignoring case and line
-breaks), so one labelled set scores indexes built with any chunker. `evaluate(search,
-questions, ks)` returns an `Evaluation`: recall@k, MRR, Record-level recall (the right Record
+when its Chunk comes from that Record and holds a quote (`is_evidence`, ignoring case, with every
+run of whitespace as one space), so one labelled set scores the Sinks built with any chunker.
+`evaluate(search, questions, ks)` returns an `Evaluation`: recall@k, MRR, Record-level recall (the right Record
 by any Chunk) and each question's ranks.
 
 `benchmarks/retrieval.py` builds a Pipeline from a YAML file with no chunker, ingests the same
 Records once per chunker into a fresh memory Sink (downloading each payload once), and evaluates
-each index. It also reports how many questions are reachable at all: whether some Chunk holds the
+each Sink's search. It also reports how many questions are reachable at all: whether some Chunk holds the
 evidence whole. The results and what they taught are in [learning-log.md](learning-log.md).
 
 ## The server (`libai_server`, ADR 0005)
@@ -251,7 +251,7 @@ the library's public API, and each one stands for a part of it:
 | Page | Route | Uses |
 |---|---|---|
 | Run history; start runs, retry | `/`, `POST /runs`, `POST /runs/{id}/retry` | `runs()`, `run(connectors=...)`, `build_connector`, `retry()` |
-| Run view, live or replayed | `/runs/{id}`, `/runs/{id}/events` (SSE) | `events(run_id)`, the events of a running run |
+| Run view, live or replayed | `/runs/{id}`, `/runs/{id}/events` (SSE) | `events(run_id)`; a live run's events reach a `LiveRun` observer |
 | Records and the Record inspector | `/records`, `/records/{source}/{source id}` | `record_keys()`, `inspect()` |
 | Graph view | `/graph/{source}/{source id}` | `neighbourhood()` |
 | Search playground | `/search` | `search(query, k, filters)` |
@@ -353,8 +353,8 @@ an async context manager.
 Components that hold resources (files, connections, clients) are async context managers.
 `Pipeline.__aenter__` enters every component that is one, with `open_components()` (an
 `AsyncExitStack`; `ExtractorRouter` and `FallbackExtractor` open their extractors the same way), and
-`__aexit__` closes them in reverse order, even if the run failed. `run()` and `search()` open
-the Pipeline themselves when the caller has not. `MemorySink` uses this to load its JSON
+`__aexit__` closes them in reverse order, even if the run failed. Every public method (`run()`,
+`retry()`, `search()`, `inspect()` and the rest) opens the Pipeline itself when the caller has not. `MemorySink` uses this to load its JSON
 snapshot on open and write it on close, `SqliteStateStore` to open its database, and
 `PgVectorSink`, `PostgresStateStore` and `Neo4jSink` to connect. The SQLite and Postgres components use a blocking driver from worker threads,
 one call at a time: psycopg's async mode cannot run on Windows' default event loop. The Neo4j driver is async on
@@ -389,7 +389,7 @@ extractor section of its own. A Record whose MIME type no route takes raises
 `ExtractionError`, so it becomes a Failed Record and the run goes on. The Pipeline opens only
 the router, so the router opens and closes the extractors it routes to.
 
-Chunk sizes are in characters for `fixed` and in tokens for `recursive` and `whole`. A token
+Chunk sizes are in characters for `fixed` and in tokens for `recursive`, `whole` and `page_aware`. A token
 chunker counts with the configured Embedder's tokenizer, so Chunks always fit the model that
 embeds them. `build_pipeline()` builds the Embedder first and hands it to the chunker; an
 Embedder that is not a `Tokenizer` is a `ConfigError` for a token chunker. The `router`
