@@ -20,6 +20,8 @@ pytest.importorskip(
     "sentence_transformers", reason="needs the optional extra libai[sentence-transformers]"
 )
 
+pytestmark = pytest.mark.model
+
 ENGLISH_DOCS = {
     "roads.txt": "The rural roads programme in Nepal connected remote mountain villages to"
     " district markets. Travel times to the nearest health post fell by half.",

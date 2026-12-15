@@ -158,6 +158,7 @@ class TestBatchingEmbedder(EmbedderContract):
         return BatchingEmbedder(FakeEmbedder(FakeEmbedderConfig(dimensions=64)))
 
 
+@pytest.mark.model
 class TestSentenceTransformerEmbedder(EmbedderContract):
     @pytest.fixture
     def embedder(self) -> Embedder:

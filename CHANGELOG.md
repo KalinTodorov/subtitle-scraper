@@ -1,0 +1,39 @@
+# Changelog
+
+All notable changes to LibAI are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before 1.0.0, a minor version
+may break the public API; a patch version never does.
+
+To release: move the Unreleased entries under a new `## [X.Y.Z] - YYYY-MM-DD` heading, set
+the same version with `uv version X.Y.Z`, commit, then tag `vX.Y.Z` and push the tag.
+`.github/workflows/release.yml` checks that the three agree, then publishes to TestPyPI.
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-15
+
+The first release.
+
+### Added
+
+- The Pipeline: Connector → Extractor → Chunker → Embedder → Sinks, with a StateStore,
+  configured from YAML (`build_pipeline`) and run from the `libai` CLI (`ingest`, `retry`,
+  `runs`, `search`).
+- Contract test suites for every Protocol, in `libai.testing` (the `testing` extra).
+- StateStores: SQLite and Postgres. Unchanged Records are skipped by Fingerprint, and by
+  Content Hash after extraction. Records gone from a source are removed.
+- Pipeline events, observers, a RunReport, and Failed Records that `libai retry` runs again.
+- Concurrency per Record, with embedding batched across Records.
+- Connectors: files, World Bank Documents & Reports, and World Development Indicators
+  (the `worldbank` extra).
+- Extractors: text, PDF with page Positions (pypdfium2, or PyMuPDF via the `pymupdf` extra),
+  the catalog's text file (`txturl`), a `fallback` between two of them, and a router by
+  media type.
+- Chunkers: fixed, recursive by tokens, page-aware, whole-Record, and a router.
+- Embedders: sentence-transformers (the `sentence-transformers` extra), and OpenAI or
+  Azure OpenAI (the `openai` extra).
+- Sinks: memory, pgvector with filtered search (the `pgvector` extra), and a Neo4j graph of
+  Records, Countries, Projects, Topics, Reports and the indicators a Record mentions (the
+  `neo4j` extra).
+- Retrieval evaluation: recall@k and MRR over a labelled question set (`libai.evaluation`).

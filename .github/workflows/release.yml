@@ -1,0 +1,62 @@
+# Pushing a tag vX.Y.Z runs CI, builds the sdist and wheel, and publishes them to TestPyPI.
+# The tag must match the version in pyproject.toml, and CHANGELOG.md must have a section for
+# it. Publishing uses PyPI's trusted publishing (OIDC), so no API token is stored: TestPyPI
+# needs a trusted publisher for this repository, workflow release.yml, environment testpypi.
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: ci
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+        with:
+          python-version: "3.12"
+      - name: The tag, pyproject.toml and CHANGELOG.md agree on the version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="$(uv version --short)"
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::tag $TAG does not match version $version in pyproject.toml"
+            exit 1
+          fi
+          if ! grep -q "^## \[$version\]" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no section '## [$version]'"
+            exit 1
+          fi
+      - run: uv build
+      - name: The wheel installs on its own and its CLI runs
+        run: uv run --isolated --no-project --with dist/*.whl libai --help
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/project/libai/
+    permissions:
+      id-token: write  # trusted publishing
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/

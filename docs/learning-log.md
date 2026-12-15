@@ -2,6 +2,16 @@
 
 What each piece of work taught, in a few lines. Decisions themselves live in `docs/adr/`.
 
+## 21: CI and a TestPyPI release (implemented and drafted by Claude; rewrite it in your own words)
+
+- **Split tests by what they need, not by what they test.** Markers already set apart the tests that need Docker (`postgres`, `neo4j`). A third, `model`, marks the ones that download a 470 MB embedding model. The unit job deselects all three and runs on three Python versions in about 20 seconds each; one integration job, with Docker and a cached model, runs the rest once.
+- **A transitive dependency can cost more than all the direct ones.** On Linux, PyPI's torch brings several GB of CUDA libraries that CI never uses. uv applies `[tool.uv.sources]` only to direct dependencies, so torch is named in the dev group just to pin it to the CPU index on Linux. Windows and macOS keep PyPI's torch.
+- **The release checks agreement, not intent.** A tag `vX.Y.Z` publishes only if `pyproject.toml` says `X.Y.Z` and the changelog has a section for it. Three places hold the version, and the workflow refuses to guess which one is right.
+- **Test the artifact, not the checkout.** Tests run against the source tree. The release also installs the built wheel alone in a fresh environment and runs `libai --help`, which catches packaging mistakes (a missing module, a broken entry point) that the tests cannot see.
+- **An sdist takes everything by default.** Hatchling's sdist held the issue tracker, benchmarks and design notes until `include` limited it to `src`, `tests`, the README and the changelog.
+- **Trusted publishing instead of a token.** TestPyPI trusts this repository's `release.yml` in the `testpypi` environment through OIDC, so no API key is stored in GitHub. It can be configured only once the repository is on GitHub.
+- **Reuse the CI workflow rather than copy it.** `release.yml` calls `ci.yml` (`workflow_call`), so a release runs exactly the checks a push does.
+
 ## 20: Retrieval evaluation comparing chunkers (implemented and drafted by Claude; rewrite it in your own words)
 
 `benchmarks/retrieval.py benchmarks/retrieval.yaml` indexes 11 Kenya Documents (2 to 72 pages, about 1.1 million characters: briefs, working papers, ICRs, a report and an Economic Update) once per chunker and asks each index the same 26 labelled questions. Embedder: multilingual-e5-small on the CPU. Memory Sink, exact cosine search. December 2026. "Doc@k" is the share of questions whose Document is in the top k by any Chunk; R@k needs the Chunk that holds the answer.

@@ -175,12 +175,20 @@ chunker and asks the same 26 questions of each index. The findings are in
 ## Development
 
 ```sh
-uv run pytest           # tests (Postgres and Neo4j ones need Docker; skip them: -m "not postgres and not neo4j")
+uv run pytest           # all tests: Postgres and Neo4j ones need Docker, `model` ones download an embedding model
+uv run pytest -m "not postgres and not neo4j and not model"   # the unit tests only
 uv run mypy             # strict type checking
 uv run ruff check       # lint
 uv run lint-imports     # architecture contract: core imports nothing else from libai
 uv run pre-commit install
 ```
+
+CI (`.github/workflows/ci.yml`) runs the checks and the unit tests on Python 3.12 to 3.14
+on every push, and the Docker and model tests in a separate job. Versions follow semver,
+recorded in [CHANGELOG.md](CHANGELOG.md), which also says how to release. Pushing a tag
+`vX.Y.Z` publishes to [TestPyPI](https://test.pypi.org/project/libai/) once
+`.github/workflows/release.yml` finds that the tag, `pyproject.toml` and the changelog
+agree.
 
 - Vocabulary: [GLOSSARY.md](GLOSSARY.md)
 - Architecture: [docs/architecture.md](docs/architecture.md)
