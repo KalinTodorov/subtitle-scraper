@@ -31,8 +31,8 @@ Postgres components, this Sink needs no worker threads.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from typing import Any
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from typing import Any, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
@@ -77,19 +77,25 @@ _DROP_RECORD = "MATCH (r:Record {key: $key}) DETACH DELETE r"
 
 _WRITE_RECORD = "MERGE (r:Record {key: $key}) SET r = $properties"
 
-#: One statement per kind of link: (relationship, label, the property naming the node).
-_LINKS = (
-    ("ABOUT", "Country", "name", "countries"),
-    ("FROM_PROJECT", "Project", "id", "project_ids"),
-    ("ON_TOPIC", "Topic", "name", "topics"),
-    ("VOLUME_OF", "Report", "number", "reports"),
-)
+
+class _LinkKind(NamedTuple):
+    """One kind of link from a Record: its relationship, and the node it points to."""
+
+    relationship: str
+    label: str
+    prop: str  # the property that names the node, unique per label
+
+
+_ABOUT = _LinkKind("ABOUT", "Country", "name")
+_FROM_PROJECT = _LinkKind("FROM_PROJECT", "Project", "id")
+_ON_TOPIC = _LinkKind("ON_TOPIC", "Topic", "name")
+_VOLUME_OF = _LinkKind("VOLUME_OF", "Report", "number")
 
 _WRITE_LINKS = """
 MATCH (r:Record {{key: $key}})
 UNWIND $names AS name
 MERGE (n:{label} {{{prop}: name}})
-MERGE (r)-[:{link}]->(n)
+MERGE (r)-[:{relationship}]->(n)
 """
 
 _WRITE_CHUNKS = """
@@ -141,6 +147,15 @@ class _Links(BaseModel):
             reports=[report] if report else [],
         )
 
+    def by_kind(self) -> list[tuple[_LinkKind, list[str]]]:
+        """The names this Record links to, with the kind of link to each."""
+        return [
+            (_ABOUT, self.countries),
+            (_FROM_PROJECT, self.project_ids),
+            (_ON_TOPIC, self.topics),
+            (_VOLUME_OF, self.reports),
+        ]
+
 
 class Neo4jSink(BaseComponent[Neo4jSinkConfig]):
     """The graph of Records, their Chunks, Countries, Projects, Topics and Reports.
@@ -182,9 +197,9 @@ class Neo4jSink(BaseComponent[Neo4jSinkConfig]):
         links to nothing; its filter fields come from its Chunks.
         """
         if not chunks:
-            await self._write(key, None, [])
+            await self._remove(key)
             return
-        await self._write(key, _properties(key, chunks[0].chunk.filters, {}), chunks)
+        await self._write(key, _properties(key, chunks[0].chunk.filters, {}), chunks, _Links())
 
     async def replace_record(self, record: Record, chunks: Sequence[EmbeddedChunk]) -> None:
         properties = _properties(record.key, FilterFields.from_record(record), record.metadata)
@@ -193,33 +208,43 @@ class Neo4jSink(BaseComponent[Neo4jSinkConfig]):
     async def _write(
         self,
         key: RecordKey,
-        properties: dict[str, Any] | None,
+        properties: dict[str, Any],
         chunks: Sequence[EmbeddedChunk],
-        links: _Links | None = None,
+        links: _Links,
     ) -> None:
-        """Swap all the graph holds for `key` for this, in one transaction.
-
-        `properties` None removes the Record. The driver runs the transaction
-        again on a transient error (a deadlock with another Record's write over
-        a shared Country, say), which is safe because the whole of it is.
-        """
+        """Swap all the graph holds for `key` for this Record node, links and Chunks."""
         rows = [_chunk_row(item) for item in chunks]
 
         async def work(tx: AsyncManagedTransaction) -> None:
-            await tx.run(_DROP_CHUNKS, key=str(key))
-            await tx.run(_DROP_LINKS, key=str(key))
-            if properties is None:
-                await tx.run(_DROP_RECORD, key=str(key))
-                return
+            await _drop_chunks_and_links(tx, key)
             await tx.run(_WRITE_RECORD, key=str(key), properties=properties)
-            for link, label, prop, field in _LINKS:
-                names = getattr(links, field) if links is not None else []
+            for kind, names in links.by_kind():
                 if names:
-                    query = _WRITE_LINKS.format(link=link, label=label, prop=prop)
+                    query = _WRITE_LINKS.format(**kind._asdict())
                     await tx.run(query, key=str(key), names=names)
             if rows:
                 await tx.run(_WRITE_CHUNKS, key=str(key), chunks=rows)
 
+        await self._in_transaction(work)
+
+    async def _remove(self, key: RecordKey) -> None:
+        """Take the Record out of the graph, with its Chunks and links."""
+
+        async def work(tx: AsyncManagedTransaction) -> None:
+            await _drop_chunks_and_links(tx, key)
+            await tx.run(_DROP_RECORD, key=str(key))
+
+        await self._in_transaction(work)
+
+    async def _in_transaction(
+        self, work: Callable[[AsyncManagedTransaction], Awaitable[None]]
+    ) -> None:
+        """Run `work` in one transaction: all of it happens, or none.
+
+        The driver runs it again on a transient error (a deadlock with another
+        Record's write over a shared Country, say), which is safe because each
+        write replaces the whole Record.
+        """
         async with self._db.session(database=self.config.database) as session:
             await session.execute_write(work)
 
@@ -228,6 +253,11 @@ class Neo4jSink(BaseComponent[Neo4jSinkConfig]):
         if self._driver is None:
             raise RuntimeError(f"{type(self).__name__} is not open: use `async with` first")
         return self._driver
+
+
+async def _drop_chunks_and_links(tx: AsyncManagedTransaction, key: RecordKey) -> None:
+    await tx.run(_DROP_CHUNKS, key=str(key))
+    await tx.run(_DROP_LINKS, key=str(key))
 
 
 def _properties(
@@ -244,13 +274,17 @@ def _properties(
         "date": filters.date,
         "title": _text(metadata.get("title")),
         "url": _text(metadata.get("url")),
-        "volume": metadata.get("volume") if isinstance(metadata.get("volume"), int) else None,
+        "volume": _int(metadata.get("volume")),
     }
     return {name: value for name, value in properties.items() if value is not None}
 
 
 def _text(value: object) -> str | None:
     return value if isinstance(value, str) else None
+
+
+def _int(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def _chunk_row(item: EmbeddedChunk) -> dict[str, Any]:

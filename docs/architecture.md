@@ -242,8 +242,9 @@ Components that hold resources (files, connections, clients) are async context m
 `__aexit__` closes them in reverse order, even if the run failed. `run()` and `search()` open
 the Pipeline themselves when the caller has not. `MemorySink` uses this to load its JSON
 snapshot on open and write it on close, `SqliteStateStore` to open its database, and
-`PgVectorSink`, `PostgresStateStore` and `Neo4jSink` to connect. All three database components use a blocking driver from worker threads,
-one call at a time: psycopg's async mode cannot run on Windows' default event loop.
+`PgVectorSink`, `PostgresStateStore` and `Neo4jSink` to connect. The SQLite and Postgres components use a blocking driver from worker threads,
+one call at a time: psycopg's async mode cannot run on Windows' default event loop. The Neo4j driver is async on
+any event loop, so `Neo4jSink` calls it directly, one session per write.
 
 ### Configuration: the composition root (`config.py`)
 

@@ -7,6 +7,7 @@ is read by querying it, which is what the Sink is for.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterator
 from datetime import UTC, date, datetime
 from typing import Any
@@ -40,10 +41,14 @@ def graph(neo4j_server: tuple[str, str, str]) -> Iterator[Driver]:
         yield driver
 
 
-@pytest.fixture
-def sink(neo4j_server: tuple[str, str, str], graph: Driver) -> Neo4jSink:
+def make_sink(neo4j_server: tuple[str, str, str]) -> Neo4jSink:
     uri, user, password = neo4j_server
     return Neo4jSink(Neo4jSinkConfig(uri=uri, user=user, password=password))
+
+
+@pytest.fixture
+def sink(neo4j_server: tuple[str, str, str], graph: Driver) -> Neo4jSink:
+    return make_sink(neo4j_server)
 
 
 def stored(graph: Driver, key: RecordKey) -> list[Chunk]:
@@ -81,8 +86,7 @@ class TestNeo4jSink(SinkContract):
     @pytest.fixture
     def sink(self, neo4j_server: tuple[str, str, str], graph: Driver) -> Sink:
         self.graph = graph
-        uri, user, password = neo4j_server
-        return Neo4jSink(Neo4jSinkConfig(uri=uri, user=user, password=password))
+        return make_sink(neo4j_server)
 
     async def stored_chunks(
         self, sink: Sink, key: RecordKey, dimensions: int, model: str = "model-a"
@@ -258,3 +262,22 @@ async def test_a_record_with_only_a_country_filter_field_is_about_that_country(
         await sink.replace_record(record, chunks_of(record, "text"))
 
     assert neighbours(graph, record) == {("ABOUT", "Kenya")}
+
+
+async def test_records_sharing_neighbours_can_be_replaced_at_once(
+    sink: Neo4jSink, graph: Driver
+) -> None:
+    """Under `concurrency: N`, one Record's write may drop a Country another is linking to."""
+    countries = (["Kenya"], ["Uganda"])
+    async with sink:
+        for round in range(6):
+            records = [
+                document(str(i), countries=countries[(i + round) % 2], topics=["Transport"])
+                for i in range(12)
+            ]
+            await asyncio.gather(*(sink.replace_record(r, chunks_of(r, "text")) for r in records))
+            await asyncio.gather(*(sink.replace(r.key, []) for r in records[::2]))
+
+    assert count(graph, "(:Record)") == 6
+    assert count(graph, "(:Record)-[:ABOUT]->(:Country)") == 6
+    assert count(graph, "(:Topic)") == 1
