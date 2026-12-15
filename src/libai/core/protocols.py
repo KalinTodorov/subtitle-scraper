@@ -11,7 +11,7 @@ them before a run and exits them afterwards. BaseComponent provides that.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Sequence, Set
 from typing import Protocol, runtime_checkable
 
 from libai.core.events import PipelineEvent
@@ -128,6 +128,19 @@ class Searchable(Protocol):
         `embedder` made `vector`. An index that holds vectors from another
         embedder raises EmbedderMismatchError rather than compare them (ADR 0003).
         """
+        ...
+
+
+class MentionFinder(Protocol):
+    """Finds the Indicators a piece of text mentions (ADR 0012).
+
+    A graph Sink asks it about each Chunk of a Record and links the Record to
+    what it finds. The first one matches Indicator names; one that reads text
+    more loosely (with a model, say) can replace it behind this interface.
+    """
+
+    async def find(self, text: str) -> Set[str]:
+        """The codes of the Indicators `text` mentions, such as `SP.POP.TOTL`."""
         ...
 
 

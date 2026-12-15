@@ -141,6 +141,13 @@ it at http://localhost:7474. A Record is done only once every Sink holds it: if 
 down, its Records become Failed Records, and `libai retry RUN_ID` writes them to both
 (ADR 0004, ADR 0011).
 
+To link Documents to the WDI indicators they mention, give the `neo4j` Sink a `mentions`
+section: `mentions: {type: indicator_names, indicators: {type: wdi}}`. When the Sink opens,
+it reads every indicator's name from the WDI API; a Record whose text names one (in full,
+or by its code) then `MENTIONS` that `:Indicator`, and the indicator's own Record, if the
+`wdi` Source is ingested too, `DESCRIBES` the same node, so a Report meets its data
+(ADR 0012).
+
 ## Concurrency
 
 `concurrency: 4` at the top of the config processes up to four Records at once, and the

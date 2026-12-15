@@ -14,6 +14,8 @@ from typing import Any
 
 import pytest
 from neo4j import Driver, GraphDatabase
+from test_wdi_connector import FakeWdiApi
+from test_wdi_connector import make_connector as make_wdi_connector
 
 from libai.core import (
     Chunk,
@@ -26,6 +28,7 @@ from libai.core import (
     RecordKey,
     Sink,
 )
+from libai.mentions import IndicatorNameMatcher
 from libai.sinks.neo4j import Neo4jSink, Neo4jSinkConfig
 from libai.testing import SinkContract
 
@@ -131,7 +134,7 @@ def neighbours(graph: Driver, record: Record) -> set[tuple[str, str]]:
     rows, _, _ = graph.execute_query(
         """
         MATCH (:Record {key: $key})-[link]->(n)
-        RETURN type(link) AS link, coalesce(n.name, n.id, n.number) AS name
+        RETURN type(link) AS link, coalesce(n.name, n.id, n.number, n.code) AS name
         """,
         key=str(record.key),
     )
@@ -281,3 +284,74 @@ async def test_records_sharing_neighbours_can_be_replaced_at_once(
     assert count(graph, "(:Record)") == 6
     assert count(graph, "(:Record)-[:ABOUT]->(:Country)") == 6
     assert count(graph, "(:Topic)") == 1
+
+
+# -- Indicator mentions -------------------------------------------------------
+
+
+def indicator_sink(neo4j_server: tuple[str, str, str]) -> Neo4jSink:
+    """A Sink that finds mentions of the three recorded WDI indicators (see test_wdi_connector):
+
+    AG.CON.FERT.PT.ZS  Fertilizer consumption (% of fertilizer production)
+    AG.CON.FERT.ZS     Fertilizer consumption (kilograms per hectare of arable land)
+    AG.LND.AGRI.K2     Agricultural land (sq. km)
+    """
+    uri, user, password = neo4j_server
+    indicators = make_wdi_connector(FakeWdiApi())
+    return Neo4jSink(
+        Neo4jSinkConfig(uri=uri, user=user, password=password),
+        mentions=IndicatorNameMatcher(indicators),
+    )
+
+
+AGRICULTURE = document("10", countries=["Kenya"])
+
+
+async def test_a_document_mentions_the_indicators_its_text_names(
+    neo4j_server: tuple[str, str, str], graph: Driver
+) -> None:
+    sink = indicator_sink(neo4j_server)
+    async with sink:
+        await sink.replace_record(
+            AGRICULTURE,
+            chunks_of(
+                AGRICULTURE,
+                "Agricultural land (sq. km) grew by a tenth.",
+                "Fertilizer consumption (kilograms\nper hectare of ARABLE land) doubled.",
+            ),
+        )
+
+    assert neighbours(graph, AGRICULTURE) == {
+        ("ABOUT", "Kenya"),
+        ("MENTIONS", "AG.LND.AGRI.K2"),
+        ("MENTIONS", "AG.CON.FERT.ZS"),
+    }
+
+
+async def test_a_document_meets_the_records_of_the_indicators_it_mentions(
+    neo4j_server: tuple[str, str, str], graph: Driver
+) -> None:
+    sink = indicator_sink(neo4j_server)
+    async with make_wdi_connector(FakeWdiApi()) as wdi:
+        indicators = [record async for record in wdi.fetch()]
+        texts = [(await wdi.load(record)).decode() for record in indicators]
+    async with sink:
+        for record, text in zip(indicators, texts, strict=True):
+            await sink.replace_record(record, chunks_of(record, text))
+        await sink.replace_record(
+            AGRICULTURE, chunks_of(AGRICULTURE, "See AG.LND.AGRI.K2 for the land area.")
+        )
+
+    rows, _, _ = graph.execute_query(
+        """
+        MATCH (:Record {key: $key})-[:MENTIONS]->(:Indicator)<-[:DESCRIBES]-(r:Record)
+        RETURN r.source_id AS indicator
+        """,
+        key=str(AGRICULTURE.key),
+    )
+    assert [row["indicator"] for row in rows] == ["AG.LND.AGRI.K2"]
+    # An Indicator's own text names it, but it describes it rather than mentions it.
+    links = neighbours(graph, indicators[2])
+    assert {(link, name) for link, name in links if link != "ON_TOPIC"} == {
+        ("DESCRIBES", "AG.LND.AGRI.K2")
+    }

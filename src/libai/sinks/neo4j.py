@@ -10,10 +10,17 @@ The graph, for each Record:
     (:Record)-[:FROM_PROJECT]->(:Project {id})
     (:Record)-[:ON_TOPIC]->(:Topic {name})
     (:Record)-[:VOLUME_OF]->(:Report {number})
+    (:Record)-[:MENTIONS]->(:Indicator {code})
+    (:Record)-[:DESCRIBES]->(:Indicator {code})
 
 The Documents of one Report meet at its Report node, and Records about the same
 Country, Project or Topic at that node: a Country, Project, Topic or Report is
 one node, shared. The Record node keeps its title, URL, volume and filter fields.
+
+A Record MENTIONS the Indicators its Chunks name, as a MentionFinder handed
+to the Sink finds them (none without one), and the Record of an Indicator
+DESCRIBES its Indicator node, so a Report meets the data it talks about
+(ADR 0012).
 
 The links come from `Record.metadata` under the keys the DocumentsReportsConnector
 writes (see `_Links`): a Record of any Source with none of them is a Record
@@ -31,7 +38,8 @@ Postgres components, this Sink needs no worker threads.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence, Set
+from contextlib import AsyncExitStack
 from typing import Any, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
@@ -41,8 +49,10 @@ from libai.core import (
     ComponentConfig,
     EmbeddedChunk,
     FilterFields,
+    MentionFinder,
     Record,
     RecordKey,
+    open_components,
 )
 
 try:
@@ -60,6 +70,7 @@ _CONSTRAINTS = (
     "CREATE CONSTRAINT libai_project IF NOT EXISTS FOR (n:Project) REQUIRE n.id IS UNIQUE",
     "CREATE CONSTRAINT libai_topic IF NOT EXISTS FOR (n:Topic) REQUIRE n.name IS UNIQUE",
     "CREATE CONSTRAINT libai_report IF NOT EXISTS FOR (n:Report) REQUIRE n.number IS UNIQUE",
+    "CREATE CONSTRAINT libai_indicator IF NOT EXISTS FOR (n:Indicator) REQUIRE n.code IS UNIQUE",
 )
 
 _DROP_CHUNKS = "MATCH (c:Chunk)-[:PART_OF]->(:Record {key: $key}) DETACH DELETE c"
@@ -90,6 +101,8 @@ _ABOUT = _LinkKind("ABOUT", "Country", "name")
 _FROM_PROJECT = _LinkKind("FROM_PROJECT", "Project", "id")
 _ON_TOPIC = _LinkKind("ON_TOPIC", "Topic", "name")
 _VOLUME_OF = _LinkKind("VOLUME_OF", "Report", "number")
+_MENTIONS = _LinkKind("MENTIONS", "Indicator", "code")
+_DESCRIBES = _LinkKind("DESCRIBES", "Indicator", "code")
 
 _WRITE_LINKS = """
 MATCH (r:Record {{key: $key}})
@@ -130,8 +143,14 @@ class _Links(BaseModel):
     project_ids: list[str] = Field(default_factory=list)
     topics: list[str] = Field(default_factory=list)
     reports: list[str] = Field(default_factory=list)
+    #: The Indicator this Record is the description of, if it is one's.
+    indicators: list[str] = Field(default_factory=list)
+    #: The Indicators the Record's text names, found by a MentionFinder.
+    mentions: list[str] = Field(default_factory=list)
 
-    @field_validator("countries", "project_ids", "topics", "reports", mode="before")
+    @field_validator(
+        "countries", "project_ids", "topics", "reports", "indicators", "mentions", mode="before"
+    )
     @classmethod
     def _none_is_empty(cls, value: object) -> object:
         return [] if value is None else value
@@ -140,12 +159,18 @@ class _Links(BaseModel):
     def from_metadata(cls, metadata: Mapping[str, Any]) -> _Links:
         country = metadata.get("country")
         report = metadata.get("report_number")
+        indicator = metadata.get("indicator")
         return cls(
             countries=metadata.get("countries") or ([country] if country else []),
             project_ids=metadata.get("project_ids"),
             topics=metadata.get("topics"),
             reports=[report] if report else [],
+            indicators=[indicator] if indicator else [],
         )
+
+    def mentioning(self, codes: Set[str]) -> _Links:
+        """These links, plus MENTIONS of `codes`: not of an Indicator the Record describes."""
+        return self.model_copy(update={"mentions": sorted(codes - set(self.indicators))})
 
     def by_kind(self) -> list[tuple[_LinkKind, list[str]]]:
         """The names this Record links to, with the kind of link to each."""
@@ -154,6 +179,8 @@ class _Links(BaseModel):
             (_FROM_PROJECT, self.project_ids),
             (_ON_TOPIC, self.topics),
             (_VOLUME_OF, self.reports),
+            (_DESCRIBES, self.indicators),
+            (_MENTIONS, self.mentions),
         ]
 
 
@@ -164,31 +191,36 @@ class Neo4jSink(BaseComponent[Neo4jSinkConfig]):
     naming it fails when the Pipeline is built rather than mid-run.
     """
 
-    def __init__(self, config: Neo4jSinkConfig) -> None:
+    def __init__(self, config: Neo4jSinkConfig, *, mentions: MentionFinder | None = None) -> None:
         super().__init__(config)
         if _missing is not None:
             raise ImportError(
                 "the 'neo4j' sink needs neo4j: pip install libai[neo4j]"
             ) from _missing
+        self._mentions = mentions
         self._driver: AsyncDriver | None = None
+        self._resources: AsyncExitStack | None = None
 
     async def open(self) -> None:
         config = self.config
-        driver = AsyncGraphDatabase.driver(
-            config.uri, auth=(config.user, config.password.get_secret_value())
-        )
+        # The MentionFinder opens with the Sink (to read its Indicator names, say).
+        resources = await open_components([self._mentions])
         try:
+            driver = AsyncGraphDatabase.driver(
+                config.uri, auth=(config.user, config.password.get_secret_value())
+            )
+            resources.push_async_callback(driver.close)
             for constraint in _CONSTRAINTS:
                 await driver.execute_query(constraint, database_=config.database)
         except BaseException:
-            await driver.close()
+            await resources.aclose()
             raise
-        self._driver = driver
+        self._driver, self._resources = driver, resources
 
     async def close(self) -> None:
-        driver, self._driver = self._driver, None
-        if driver is not None:
-            await driver.close()
+        resources, self._resources, self._driver = self._resources, None, None
+        if resources is not None:
+            await resources.aclose()
 
     async def replace(self, key: RecordKey, chunks: Sequence[EmbeddedChunk]) -> None:
         """Replace the Record's Chunks; with none, remove the Record and its links.
@@ -203,7 +235,10 @@ class Neo4jSink(BaseComponent[Neo4jSinkConfig]):
 
     async def replace_record(self, record: Record, chunks: Sequence[EmbeddedChunk]) -> None:
         properties = _properties(record.key, FilterFields.from_record(record), record.metadata)
-        await self._write(record.key, properties, chunks, _Links.from_metadata(record.metadata))
+        links = _Links.from_metadata(record.metadata)
+        if self._mentions is not None:
+            links = links.mentioning(await _mentioned(self._mentions, chunks))
+        await self._write(record.key, properties, chunks, links)
 
     async def _write(
         self,
@@ -253,6 +288,14 @@ class Neo4jSink(BaseComponent[Neo4jSinkConfig]):
         if self._driver is None:
             raise RuntimeError(f"{type(self).__name__} is not open: use `async with` first")
         return self._driver
+
+
+async def _mentioned(finder: MentionFinder, chunks: Sequence[EmbeddedChunk]) -> set[str]:
+    """The codes of the Indicators any of these Chunks mentions."""
+    codes: set[str] = set()
+    for item in chunks:
+        codes |= await finder.find(item.chunk.text)
+    return codes
 
 
 async def _drop_chunks_and_links(tx: AsyncManagedTransaction, key: RecordKey) -> None:

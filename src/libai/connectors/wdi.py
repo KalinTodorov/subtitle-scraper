@@ -157,6 +157,8 @@ class WdiIndicatorConnector(BaseComponent[WdiIndicatorConnectorConfig]):
                 # The filter fields (FilterFields reads them under these keys): the
                 # API answers in English, and an indicator has no one country or date.
                 "language": LANGUAGE,
+                # Marks the Record as an Indicator's, for a graph Sink (ADR 0012).
+                "indicator": code,
                 "name": indicator.name,
                 "unit": indicator.unit,
                 "topics": [name for _, name in indicator.topics],

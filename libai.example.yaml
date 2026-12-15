@@ -71,6 +71,11 @@ sinks:
   #   - type: neo4j
   #     uri: bolt://localhost:7687
   #     password: ${NEO4J_PASSWORD}
+  #     # Link Records to the WDI indicators their text names (reads every indicator's
+  #     # name from the WDI API when the Sink opens; needs libai[worldbank]):
+  #     mentions:
+  #       type: indicator_names
+  #       indicators: {type: wdi}
 state:
   type: sqlite                # remembers what was ingested, so unchanged files are skipped
   path: .libai/state.db

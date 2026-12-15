@@ -38,6 +38,7 @@ from libai.core import (
     Connector,
     Embedder,
     Extractor,
+    MentionFinder,
     Sink,
     StateStore,
     Tokenizer,
@@ -60,6 +61,7 @@ from libai.extractors.pymupdf import PyMuPdfExtractor, PyMuPdfExtractorConfig
 from libai.extractors.router import ExtractorRouter
 from libai.extractors.text import TextExtractor, TextExtractorConfig
 from libai.extractors.txturl import TxtUrlExtractor, TxtUrlExtractorConfig
+from libai.mentions import IndicatorNameMatcher
 from libai.pipeline import Pipeline
 from libai.sinks.memory import MemorySink, MemorySinkConfig
 from libai.sinks.neo4j import Neo4jSink, Neo4jSinkConfig
@@ -126,6 +128,8 @@ type ChunkerFactory = Callable[[Embedder], Chunker]
 CHUNKERS: Registry[ChunkerFactory] = Registry("chunker")
 EMBEDDERS: Registry[Embedder] = Registry("embedder")
 SINKS: Registry[Sink] = Registry("sink")
+#: What finds the Indicators a Record's text mentions, for a graph Sink.
+MENTION_FINDERS: Registry[MentionFinder] = Registry("mentions")
 STATE_STORES: Registry[StateStore] = Registry("state")
 
 
@@ -180,6 +184,30 @@ def _tokenizer(embedder: Embedder, chunker: str) -> Tokenizer:
     return embedder
 
 
+class IndicatorNameMatcherConfig(ComponentConfig):
+    """`indicators` is the connector section whose Records are the Indicators to match."""
+
+    indicators: dict[str, Any]
+
+
+def _build_indicator_names(config: IndicatorNameMatcherConfig) -> IndicatorNameMatcher:
+    return IndicatorNameMatcher(CONNECTORS.create(config.indicators))
+
+
+class _Neo4jSinkSection(Neo4jSinkConfig):
+    """The `neo4j` sink section: its own config, plus an optional `mentions` section."""
+
+    mentions: dict[str, Any] | None = None
+
+
+def _build_neo4j(config: _Neo4jSinkSection) -> Neo4jSink:
+    mentions = None if config.mentions is None else MENTION_FINDERS.create(config.mentions)
+    own = Neo4jSinkConfig.model_validate(
+        {name: value for name, value in config if name != "mentions"}
+    )
+    return Neo4jSink(own, mentions=mentions)
+
+
 def _build_fixed(config: FixedSizeChunkerConfig) -> ChunkerFactory:
     return lambda embedder: FixedSizeChunker(config)
 
@@ -221,7 +249,8 @@ EMBEDDERS.register("openai", OpenAIEmbedderConfig, OpenAIEmbedder)
 EMBEDDERS.register("azure_openai", AzureOpenAIEmbedderConfig, AzureOpenAIEmbedder)
 SINKS.register("memory", MemorySinkConfig, MemorySink)
 SINKS.register("pgvector", PgVectorSinkConfig, PgVectorSink)
-SINKS.register("neo4j", Neo4jSinkConfig, Neo4jSink)
+SINKS.register("neo4j", _Neo4jSinkSection, _build_neo4j)
+MENTION_FINDERS.register("indicator_names", IndicatorNameMatcherConfig, _build_indicator_names)
 STATE_STORES.register("memory", MemoryStateStoreConfig, MemoryStateStore)
 STATE_STORES.register("sqlite", SqliteStateStoreConfig, SqliteStateStore)
 STATE_STORES.register("postgres", PostgresStateStoreConfig, PostgresStateStore)
