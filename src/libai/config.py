@@ -202,9 +202,7 @@ class _Neo4jSinkSection(Neo4jSinkConfig):
 
 def _build_neo4j(config: _Neo4jSinkSection) -> Neo4jSink:
     mentions = None if config.mentions is None else MENTION_FINDERS.create(config.mentions)
-    own = Neo4jSinkConfig.model_validate(
-        {name: value for name, value in config if name != "mentions"}
-    )
+    own = Neo4jSinkConfig.model_validate(config.model_dump(exclude={"mentions"}))
     return Neo4jSink(own, mentions=mentions)
 
 

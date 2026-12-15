@@ -318,6 +318,7 @@ async def test_a_document_mentions_the_indicators_its_text_names(
                 AGRICULTURE,
                 "Agricultural land (sq. km) grew by a tenth.",
                 "Fertilizer consumption (kilograms\nper hectare of ARABLE land) doubled.",
+                "AG.CON.FERT.PT.ZS.XD is another code, which only starts like one we know.",
             ),
         )
 

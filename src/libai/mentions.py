@@ -6,12 +6,16 @@ space in a name. Where one name is part of a longer one that also appears, the
 longer one is the mention. Text that only paraphrases a name ("GDP growth" for
 "GDP growth (annual %)") mentions nothing: that is what a smarter MentionFinder
 would add (ADR 0012).
+
+Matching is one Chunk at a time, so a name cut in two by a Chunk boundary is
+missed (overlapping Chunks make that rarer).
 """
 
 from __future__ import annotations
 
+import asyncio
 import re
-from collections.abc import Mapping, Set
+from collections.abc import Iterable, Set
 from typing import Self
 
 from libai.core import Connector, open_components
@@ -29,19 +33,21 @@ class IndicatorNameMatcher:
     def __init__(self, indicators: Connector) -> None:
         self._indicators = indicators
         self._pattern: re.Pattern[str] | None = None
-        self._codes: dict[str, str] = {}
+        #: Each name (and code) as matching sees it, and the Indicators it names:
+        #: two Indicators may share a name, and a mention of it mentions both.
+        self._codes: dict[str, set[str]] = {}
 
     async def open(self) -> None:
-        names: dict[str, str] = {}
+        codes: dict[str, set[str]] = {}
         async with await open_components([self._indicators]):
             async for record in self._indicators.fetch():
                 code = record.key.source_id
-                names[code] = code
                 name = record.metadata.get("name")
-                if isinstance(name, str) and name.strip():
-                    names[name] = code
-        self._codes = {_normal(name): code for name, code in names.items()}
-        self._pattern = _alternation(names) if names else None
+                for said in (code, name if isinstance(name, str) else ""):
+                    if said.strip():
+                        codes.setdefault(_normal(said), set()).add(code)
+        self._codes = codes
+        self._pattern = _alternation(codes) if codes else None
 
     async def close(self) -> None:
         self._pattern = None
@@ -55,10 +61,17 @@ class IndicatorNameMatcher:
         await self.close()
 
     async def find(self, text: str) -> Set[str]:
+        # Thousands of alternatives take milliseconds a Chunk: off the event
+        # loop, so concurrent Records go on while one is matched.
+        return await asyncio.to_thread(self._find, text)
+
+    def _find(self, text: str) -> frozenset[str]:
         if self._pattern is None:
             return frozenset()
-        found = (self._codes.get(_normal(m.group())) for m in self._pattern.finditer(text))
-        return frozenset(code for code in found if code is not None)
+        found: set[str] = set()
+        for match in self._pattern.finditer(text):
+            found |= self._codes.get(_normal(match.group()), set())
+        return frozenset(found)
 
 
 def _normal(name: str) -> str:
@@ -66,11 +79,13 @@ def _normal(name: str) -> str:
     return " ".join(name.split()).lower()
 
 
-def _alternation(names: Mapping[str, str]) -> re.Pattern[str]:
+def _alternation(names: Iterable[str]) -> re.Pattern[str]:
     """One pattern for every name, longest first, so the longest name at a place wins.
 
-    A name must stand alone: no letter or digit right before or after it.
+    A name must stand alone: no letter or digit right before or after it, nor
+    a dot that joins it to one, so the code `NY.GDP.MKTP.CD` is not found
+    inside `NY.GDP.MKTP.CD.XD`. A dot that ends a sentence is no join.
     """
-    alternatives = sorted({_normal(name) for name in names}, key=len, reverse=True)
+    alternatives = sorted(names, key=len, reverse=True)
     escaped = (r"\s+".join(re.escape(word) for word in name.split(" ")) for name in alternatives)
-    return re.compile(rf"(?<!\w)(?:{'|'.join(escaped)})(?!\w)", re.IGNORECASE)
+    return re.compile(rf"(?<!\w)(?<!\w\.)(?:{'|'.join(escaped)})(?!\.?\w)", re.IGNORECASE)
