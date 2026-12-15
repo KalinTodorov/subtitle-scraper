@@ -115,13 +115,14 @@ code 1 when any Record failed.
 
 ### Retrying Failed Records (ticket 17)
 
-`Pipeline.retry(run_id)` (`libai retry [RUN_ID]`, the latest run by default) runs again only
+`Pipeline.retry(run_id)` (`libai retry RUN_ID`, an id from `libai runs`) runs again only
 the Failed Records of one run. It reads them from that run's `RecordFailed` events (ADR 0007),
 so no Record status or extra table is needed. It fetches again from only the Sources those
 Records came from, because a Connector can only list its Source, not look up one Record. Of what
 the fetch yields, it processes only the Failed Records, through the same steps as `run()`. Its
 removal step removes only a Failed Record that the fetch no longer yields. Every other Record,
-changed or gone, waits for the next full run.
+changed or gone, waits for the next full run. If a Failed Record's Source is no longer
+configured, the retry refuses to start rather than retry only some of them.
 
 A retry is an Ingestion Run of its own: it gets its own id and events, and its `RunStarted`
 carries `retry_of`. So a Record that still fails can be retried from the retry, and `libai runs`
@@ -181,7 +182,7 @@ libai/
   report.py     RunReport: an observer summing up a run          ← depends on core only
   http.py       PacedHttpClient: paced, retried GETs              ← depends on core only; shared by the World Bank components
   config.py     composition root: YAML → wired Pipeline          ← the only module naming concrete classes
-  cli.py        `libai ingest` / `retry` / `runs` / `search`             ← uses the public API
+  cli.py        `libai ingest` / `retry` / `runs` / `search`   ← uses the public API
   testing/      contract test suites, one per Protocol           ← depends on core (and pytest)
 ```
 

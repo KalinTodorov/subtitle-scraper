@@ -6,21 +6,13 @@ from pathlib import Path
 
 import pytest
 from test_pipeline_changes import FlakySink, TwoSinkRun
+from test_pipeline_events import folder_with_a_corrupt_file
 from test_pipeline_skip import Run, files, folder_with_two_files
 
 from libai.core import Stage
 
-GOOD = "Rural roads cut travel time."
-
-
-def folder_with_a_corrupt_file(root: Path) -> Path:
-    """Two good files and one that is not valid UTF-8, so its extraction fails."""
-    folder = root / "docs"
-    folder.mkdir()
-    (folder / "corrupt.txt").write_bytes(b"\xff\xfe\xfa not utf-8")
-    (folder / "rice.txt").write_text("Boro rice harvest rose.", encoding="utf-8")
-    (folder / "roads.txt").write_text(GOOD, encoding="utf-8")
-    return folder
+#: What `folder_with_two_files` writes to roads.txt.
+ROADS = "Rural roads cut travel time."
 
 
 async def test_retry_reprocesses_only_the_failed_records(tmp_path: Path) -> None:
@@ -75,7 +67,7 @@ async def test_a_record_one_sink_refused_is_held_once_by_each_after_a_retry(
     report = await TwoSinkRun(folder, state, flaky).pipeline.retry(failing.run_id)
 
     assert (report.ingested, report.failed) == (2, [])
-    assert await TwoSinkRun(folder, state, flaky).texts("roads.txt") == [GOOD]
+    assert await TwoSinkRun(folder, state, flaky).texts("roads.txt") == [ROADS]
 
 
 async def test_a_failed_record_gone_from_its_source_is_removed_and_no_other(
@@ -97,7 +89,7 @@ async def test_a_failed_record_gone_from_its_source_is_removed_and_no_other(
     assert (report.records, report.removed) == (0, 1)
     run = TwoSinkRun(folder, state, flaky)
     assert await run.texts("rice.txt") == []
-    assert await run.texts("roads.txt") == [GOOD], "the next full run removes it, not a retry"
+    assert await run.texts("roads.txt") == [ROADS], "the next full run removes it, not a retry"
 
 
 async def test_retrying_a_run_that_was_never_kept_is_an_error(tmp_path: Path) -> None:

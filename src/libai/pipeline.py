@@ -175,8 +175,10 @@ class Pipeline:
         Retrying is safe to repeat: a Record that has since been ingested is
         skipped by its Fingerprint, or else replaced whole in every Sink.
 
-        Raises ValueError if the StateStore kept no run `run_id`, or if a
-        Failed Record's Source has no Connector in this Pipeline.
+        Raises ValueError, before anything is fetched, if the StateStore kept
+        no run `run_id`, or if a Failed Record's Source has no Connector in
+        this Pipeline: a retry that would silently drop some Failed Records
+        is refused rather than run halfway.
         """
         async with self._opened():
             events = await self.state.events(run_id)
@@ -204,7 +206,7 @@ class Pipeline:
         try:
             await run.emit(RunStarted(run_id=run.run_id, retry_of=retry_of))
             for connector in self.connectors:
-                if only is not None and not any(k.source == connector.source for k in only):
+                if not run.wants_source(connector.source):
                     continue
                 seen = await self._process_all(connector, run)
                 await self._remove_vanished(connector.source, seen, run)
@@ -434,6 +436,10 @@ class _Run:
     def wants(self, key: RecordKey) -> bool:
         """Whether this run processes (or removes) the Record `key`."""
         return self.only is None or key in self.only
+
+    def wants_source(self, source: str) -> bool:
+        """Whether this run fetches from `source` at all."""
+        return self.only is None or any(key.source == source for key in self.only)
 
     async def emit(self, event: PipelineEvent) -> None:
         """Hand `event` to every recipient, in turn.

@@ -147,22 +147,24 @@ def test_runs_with_a_run_id_lists_that_run_s_events(
     assert "FAILED   local:corrupt.txt at extraction" in out
 
 
-def test_retry_reprocesses_the_latest_run_s_failed_records(
+def test_retry_reprocesses_only_a_run_s_failed_records_and_can_be_repeated(
     corrupt_config: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     main(["ingest", "--config", str(corrupt_config)])
     capsys.readouterr()
+    main(["runs", "--config", str(corrupt_config)])
+    run_id = capsys.readouterr().out.split()[0]
     (corrupt_config.parent / "docs" / "corrupt.txt").write_text("Fixed.", encoding="utf-8")
 
-    assert main(["retry", "--config", str(corrupt_config)]) == 0
+    assert main(["retry", "--config", str(corrupt_config), run_id]) == 0
 
     out, err = capsys.readouterr()
     assert "1 records: 1 ingested" in out
     assert "indexed  local:corrupt.txt" in err
     assert "local:rice.txt" not in err, "only the Failed Record is retried"
 
-    assert main(["retry", "--config", str(corrupt_config)]) == 0
-    assert "0 records" in capsys.readouterr().out, "the latest run, the retry, failed nothing"
+    assert main(["retry", "--config", str(corrupt_config), run_id]) == 0
+    assert "1 records: 0 ingested, 1 skipped (unchanged)" in capsys.readouterr().out
 
 
 def test_runs_shows_which_run_a_retry_retried(
@@ -186,6 +188,3 @@ def test_retry_of_an_unknown_run_exits_with_an_error(
 ) -> None:
     assert main(["retry", "--config", str(corrupt_config), "no-such-run"]) == 1
     assert "no-such-run" in capsys.readouterr().err
-
-    assert main(["retry", "--config", str(corrupt_config)]) == 1
-    assert "No runs" in capsys.readouterr().err

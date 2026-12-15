@@ -9,13 +9,14 @@ from __future__ import annotations
 import argparse
 import sys
 import textwrap
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TextIO
 
 from libai.config import ConfigError, build_pipeline
 from libai.core import (
     ChunksIndexed,
+    Observer,
     PipelineEvent,
     RecordFailed,
     RecordRemoved,
@@ -23,7 +24,6 @@ from libai.core import (
     SkipReason,
     StageError,
 )
-from libai.pipeline import Pipeline
 from libai.report import RunReport
 
 
@@ -74,9 +74,15 @@ def _outcome(report: RunReport) -> str:
     return f"{outcome} (retry of {report.retry_of})" if report.retry_of else outcome
 
 
-def _latest_run(pipeline: Pipeline) -> str | None:
-    reports = pipeline.runs_sync()
-    return reports[-1].run_id if reports else None
+def _run_and_print(start: Callable[[Sequence[Observer]], RunReport]) -> int:
+    """Start a run with a progress display; print its counts and return the exit code."""
+    try:
+        report = start([ProgressDisplay(sys.stderr)])
+    except StageError as exc:
+        print(f"libai: run stopped at {exc.stage}: {exc}", file=sys.stderr)
+        return 1
+    print(_counts(report))
+    return 1 if report.failed else 0
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -93,7 +99,7 @@ def _parser() -> argparse.ArgumentParser:
     ingest = add("ingest", "Run an Ingestion Run over every configured Source")
     ingest.add_argument("--fail-fast", action="store_true", help="stop at the first Failed Record")
     retry = add("retry", "Run again only the Failed Records of one Ingestion Run")
-    retry.add_argument("run_id", nargs="?", help="the run to retry (default: the latest run)")
+    retry.add_argument("run_id", help="the run whose Failed Records to retry (see `libai runs`)")
     retry.add_argument("--fail-fast", action="store_true", help="stop at the first Failed Record")
     runs = add("runs", "List the Ingestion Runs the StateStore kept, oldest first")
     runs.add_argument("run_id", nargs="?", help="list this run's events instead")
@@ -111,28 +117,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"libai: config error: {exc}", file=sys.stderr)
         return 2
 
-    if args.command in ("ingest", "retry"):
-        observers = [ProgressDisplay(sys.stderr)]
+    if args.command == "ingest":
+        return _run_and_print(
+            lambda observers: pipeline.run_sync(observers=observers, fail_fast=args.fail_fast)
+        )
+
+    if args.command == "retry":
         try:
-            if args.command == "ingest":
-                report = pipeline.run_sync(observers=observers, fail_fast=args.fail_fast)
-            else:
-                run_id = args.run_id or _latest_run(pipeline)
-                if run_id is None:
-                    print("libai: No runs to retry yet.", file=sys.stderr)
-                    return 1
-                try:
-                    report = pipeline.retry_sync(
-                        run_id, observers=observers, fail_fast=args.fail_fast
-                    )
-                except ValueError as exc:  # no such run, or a Source no longer configured
-                    print(f"libai: {exc}", file=sys.stderr)
-                    return 1
-        except StageError as exc:
-            print(f"libai: run stopped at {exc.stage}: {exc}", file=sys.stderr)
+            return _run_and_print(
+                lambda observers: pipeline.retry_sync(
+                    args.run_id, observers=observers, fail_fast=args.fail_fast
+                )
+            )
+        except ValueError as exc:  # no such run, or a Source no longer configured
+            print(f"libai: {exc}", file=sys.stderr)
             return 1
-        print(_counts(report))
-        return 1 if report.failed else 0
 
     if args.command == "runs" and args.run_id:
         events = pipeline.events_sync(args.run_id)
