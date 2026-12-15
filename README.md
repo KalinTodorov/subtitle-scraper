@@ -130,6 +130,17 @@ keeps what was ingested, and every run's events, in `libai_record_state` and
 `libai_run_event` (`prefix:` changes the `libai`). It behaves exactly like `type: sqlite`,
 but several machines can share it.
 
+## A Neo4j graph beside the vector index
+
+`pip install libai[neo4j]`, `docker compose up -d`, then add a second Sink:
+`sinks: [{type: pgvector, dsn: "${PG_DSN}"}, {type: neo4j, uri: "bolt://localhost:7687", password: "${NEO4J_PASSWORD}"}]`
+with `NEO4J_PASSWORD=libai-graph` in `.env`. The graph links each Record to its Chunks, and,
+for World Bank Documents, to their Countries, Projects, Topics (the catalog's major themes)
+and the Report they are a volume of, so the Documents of one Report meet at its node. Browse
+it at http://localhost:7474. A Record is done only once every Sink holds it: if Neo4j is
+down, its Records become Failed Records, and `libai retry RUN_ID` writes them to both
+(ADR 0004, ADR 0011).
+
 ## Concurrency
 
 `concurrency: 4` at the top of the config processes up to four Records at once, and the
@@ -142,7 +153,7 @@ at several levels (see `docs/learning-log.md`).
 ## Development
 
 ```sh
-uv run pytest           # tests (the Postgres ones need Docker; skip them: -m "not postgres")
+uv run pytest           # tests (Postgres and Neo4j ones need Docker; skip them: -m "not postgres and not neo4j")
 uv run mypy             # strict type checking
 uv run ruff check       # lint
 uv run lint-imports     # architecture contract: core imports nothing else from libai

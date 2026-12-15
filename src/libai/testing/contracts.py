@@ -44,6 +44,7 @@ from libai.core import (
     Position,
     Provenance,
     Record,
+    RecordAware,
     RecordFailed,
     RecordKey,
     RecordRemoved,
@@ -476,10 +477,15 @@ class SinkContract:
 
     The checks observe a Sink through `Searchable.search`. A Sink that cannot
     search (a graph, say) must override `stored_chunks` to read back what it holds.
+    A Sink that keeps no vectors sets `holds_vectors = False`: it is bound to no
+    embedder, so the checks of the embedder binding (ADR 0003) skip it.
     """
 
     #: Enough to return every Chunk any check writes.
     search_limit = 1000
+
+    #: Whether the Sink keeps vectors, and so is bound to one embedder.
+    holds_vectors = True
 
     @pytest.fixture
     def sink(self) -> Sink:
@@ -548,6 +554,7 @@ class SinkContract:
 
     def test_writing_with_another_embedder_is_refused(self, sink: Sink, dimensions: int) -> None:
         """ADR 0003: vectors from two models are not comparable, so one index holds one."""
+        self._skip_unless_it_holds_vectors()
 
         async def check() -> None:
             async with opened(sink) as s:
@@ -564,6 +571,8 @@ class SinkContract:
         run(check())
 
     def test_a_refused_first_write_binds_nothing(self, sink: Sink, dimensions: int) -> None:
+        self._skip_unless_it_holds_vectors()
+
         async def check() -> None:
             async with opened(sink) as s:
                 key = make_record().key
@@ -578,6 +587,29 @@ class SinkContract:
                 assert await self.stored_chunks(s, key, dimensions, model="model-b") == [
                     c.chunk for c in written
                 ]
+
+        run(check())
+
+    def _skip_unless_it_holds_vectors(self) -> None:
+        if not self.holds_vectors:
+            pytest.skip("the Sink keeps no vectors, so it is bound to no embedder")
+
+    # -- RecordAware Sinks only --------------------------------------------
+
+    def test_replace_record_replaces_like_replace(self, sink: Sink, dimensions: int) -> None:
+        async def check() -> None:
+            async with opened(sink) as s:
+                if not isinstance(s, RecordAware):
+                    pytest.skip(f"{type(s).__name__} is not RecordAware")
+                record = make_record()
+                key = record.key
+                await s.replace_record(record, _embedded(key, 3, dimensions, label="old"))
+                newer = _embedded(key, 2, dimensions, label="new")
+                await s.replace_record(record, newer)
+                await s.replace_record(record, newer)
+                assert await self.stored_chunks(s, key, dimensions) == [c.chunk for c in newer]
+                await s.replace(key, [])
+                assert await self.stored_chunks(s, key, dimensions) == []
 
         run(check())
 

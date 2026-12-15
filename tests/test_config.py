@@ -6,6 +6,7 @@ import pytest
 
 from libai.config import ConfigError, build_pipeline, load_config
 from libai.connectors.files import FileConnector
+from libai.sinks.neo4j import Neo4jSink
 from libai.sinks.pgvector import PgVectorSink
 from libai.state.postgres import PostgresStateStore
 from libai.state.sqlite import SqliteStateStore
@@ -106,6 +107,25 @@ def test_a_pgvector_sink_takes_its_connection_string_from_the_environment(
     assert sink.config.table == "reports"
     assert sink.config.dsn.get_secret_value().endswith("@localhost:5432/libai")
     assert "s3cret" not in repr(sink.config), "the password must not show up in logs"
+
+
+def test_a_neo4j_sink_beside_a_vector_sink_takes_its_password_from_the_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NEO4J_PASSWORD", "s3cret-graph")
+    config = YAML.replace("${SOURCE_NAME}", "x").replace("${DOCS_DIR}", ".")
+    config = config.replace(
+        "sinks: [{type: memory}]",
+        "sinks: [{type: memory}, {type: neo4j, uri: 'bolt://localhost:7687',"
+        " password: '${NEO4J_PASSWORD}'}]",
+    )
+
+    _, graph = build_pipeline(write_config(tmp_path, config)).sinks
+
+    assert isinstance(graph, Neo4jSink)
+    assert graph.config.user == "neo4j"
+    assert graph.config.password.get_secret_value() == "s3cret-graph"
+    assert "s3cret" not in repr(graph.config), "the password must not show up in logs"
 
 
 def test_a_pgvector_table_name_must_be_a_plain_identifier(tmp_path: Path) -> None:

@@ -65,6 +65,12 @@ sinks:
   #   - type: pgvector
   #     dsn: ${PG_DSN}
   #     table: libai_chunks     # bound to one embedder: a new model needs a new table
+  # Add a graph of Records, Countries, Projects, Topics and Reports beside the vector Sink
+  # (needs libai[neo4j] and `docker compose up -d`; set NEO4J_PASSWORD in .env).
+  # A Record is done only once every Sink holds it:
+  #   - type: neo4j
+  #     uri: bolt://localhost:7687
+  #     password: ${NEO4J_PASSWORD}
 state:
   type: sqlite                # remembers what was ingested, so unchanged files are skipped
   path: .libai/state.db

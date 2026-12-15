@@ -62,6 +62,7 @@ from libai.extractors.text import TextExtractor, TextExtractorConfig
 from libai.extractors.txturl import TxtUrlExtractor, TxtUrlExtractorConfig
 from libai.pipeline import Pipeline
 from libai.sinks.memory import MemorySink, MemorySinkConfig
+from libai.sinks.neo4j import Neo4jSink, Neo4jSinkConfig
 from libai.sinks.pgvector import PgVectorSink, PgVectorSinkConfig
 from libai.state.memory import MemoryStateStore, MemoryStateStoreConfig
 from libai.state.postgres import PostgresStateStore, PostgresStateStoreConfig
@@ -220,6 +221,7 @@ EMBEDDERS.register("openai", OpenAIEmbedderConfig, OpenAIEmbedder)
 EMBEDDERS.register("azure_openai", AzureOpenAIEmbedderConfig, AzureOpenAIEmbedder)
 SINKS.register("memory", MemorySinkConfig, MemorySink)
 SINKS.register("pgvector", PgVectorSinkConfig, PgVectorSink)
+SINKS.register("neo4j", Neo4jSinkConfig, Neo4jSink)
 STATE_STORES.register("memory", MemoryStateStoreConfig, MemoryStateStore)
 STATE_STORES.register("sqlite", SqliteStateStoreConfig, SqliteStateStore)
 STATE_STORES.register("postgres", PostgresStateStoreConfig, PostgresStateStore)

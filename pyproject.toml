@@ -28,6 +28,8 @@ openai = ["httpx>=0.27"]
 # Indicators APIs, with typed DocumentSchema and TimeseriesSchema metadata from
 # metadataschemas (which pulls in pandas).
 worldbank = ["httpx>=0.27", "metadataschemas>=0.2"]
+# The `neo4j` sink: the graph of Records, Countries, Projects, Topics and Reports.
+neo4j = ["neo4j>=5.20"]
 
 [project.scripts]
 libai = "libai.cli:main"
@@ -38,6 +40,7 @@ dev = [
     "import-linter>=2.1",
     "metadataschemas>=0.2",
     "mypy>=1.11",
+    "neo4j>=5.20",
     "pre-commit>=3.8",
     "psycopg[binary]>=3.2",
     "pymupdf>=2.2",
@@ -45,7 +48,7 @@ dev = [
     "pytest-asyncio>=0.24",
     "ruff>=0.6",
     "sentence-transformers>=5.0",
-    "testcontainers[postgres]>=4.8",
+    "testcontainers[neo4j,postgres]>=4.8",
     "types-pyyaml>=6.0",
 ]
 
@@ -78,7 +81,10 @@ ignore_missing_imports = true
 testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-markers = ["postgres: needs Docker, for a throwaway Postgres with pgvector (testcontainers)"]
+markers = [
+    "postgres: needs Docker, for a throwaway Postgres with pgvector (testcontainers)",
+    "neo4j: needs Docker, for a throwaway Neo4j (testcontainers)",
+]
 
 [tool.importlinter]
 root_package = "libai"

@@ -36,6 +36,7 @@ from libai.core import (
     Observer,
     PipelineEvent,
     Record,
+    RecordAware,
     RecordFailed,
     RecordKey,
     RecordRemoved,
@@ -331,7 +332,7 @@ class Pipeline:
         # trusts the old Content Hash nor loses track of a Record to remove.
         await self.state.put(state)
         for sink in self.sinks:
-            await _in_stage(Stage.SINK, sink.replace(record.key, embedded))
+            await _in_stage(Stage.SINK, _write(sink, record, embedded))
         # Only after every Sink accepted the Record is it done (ADR 0004).
         await self.state.put(state.model_copy(update={"status": RecordStatus.DONE}))
         await run.emit(ChunksIndexed(run_id=run.run_id, key=record.key, chunks=len(embedded)))
@@ -501,6 +502,13 @@ async def _in_stage[T](stage: Stage, step: Awaitable[T]) -> T:
         raise
     except Exception as exc:
         raise STAGE_ERRORS[stage](_describe(exc)) from exc
+
+
+def _write(sink: Sink, record: Record, chunks: Sequence[EmbeddedChunk]) -> Awaitable[None]:
+    """The call that writes a Record to `sink`: with the Record itself if the Sink wants it."""
+    if isinstance(sink, RecordAware):
+        return sink.replace_record(record, chunks)
+    return sink.replace(record.key, chunks)
 
 
 async def _chunk(chunker: Chunker, record: Record, content: Content) -> list[Chunk]:

@@ -296,6 +296,28 @@ async def test_a_country_name_with_a_comma_stays_whole() -> None:
     assert regional.metadata["country"] is None
 
 
+async def test_metadata_lists_the_projects_and_topics_a_document_belongs_to() -> None:
+    api = FakeDocumentsApi()
+    api.pages = one_page(
+        entry(
+            "1",
+            projectid="P163980,P520201",
+            majtheme="FY17 - Social Development and Protection,FY17 - Human Development and Gender",
+        ),
+        entry("2"),
+    )
+
+    linked, bare = await fetch_all(make_connector(api))
+
+    assert linked.metadata["project_ids"] == ["P163980", "P520201"]
+    assert linked.metadata["topics"] == [
+        "FY17 - Social Development and Protection",
+        "FY17 - Human Development and Gender",
+    ]
+    assert bare.metadata["project_ids"] == []
+    assert bare.metadata["topics"] == []
+
+
 async def test_fetching_downloads_no_pdf() -> None:
     api = FakeDocumentsApi()
 

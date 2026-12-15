@@ -52,6 +52,7 @@ FIELDS = (
     "abstracts",
     "keywd",
     "projectid",
+    "majtheme",
     "seccl",
     "pdfurl",
     "txturl",
@@ -199,7 +200,7 @@ class DocumentsReportsConnector(BaseComponent[DocumentsReportsConnectorConfig]):
         except ValidationError as exc:
             logger.warning("Skipping Document %s: its metadata does not fit: %s", catalog_id, exc)
             return None
-        countries = _countries(entry.get("count"))
+        countries = _comma_list(entry.get("count"))
         return Record(
             key=RecordKey(source=self.source, source_id=str(catalog_id)),
             content_ref=str(pdf),
@@ -216,6 +217,9 @@ class DocumentsReportsConnector(BaseComponent[DocumentsReportsConnectorConfig]):
                 "volume": _int_or_none(entry.get("volnb")),
                 "volumes": _int_or_none(entry.get("totvolnb")),
                 "countries": countries,
+                # The Projects it came out of, and its major themes, for the graph.
+                "project_ids": _comma_list(entry.get("projectid")),
+                "topics": _comma_list(entry.get("majtheme")),
                 "title": _title(entry),
                 "url": entry.get("url"),
                 # The catalog's own text of the Document, for when its PDF cannot be read.
@@ -264,7 +268,7 @@ def document_schema(entry: dict[str, Any]) -> DocumentSchema:
             ),
             "type": entry.get("docty"),
             "abstract": abstract.get("cdata!") if isinstance(abstract, dict) else abstract,
-            "ref_country": [{"name": name} for name in _countries(entry.get("count"))],
+            "ref_country": [{"name": name} for name in _comma_list(entry.get("count"))],
             "languages": [{"name": language}] if language else [],
             "volume": entry.get("volnb"),
             "url": entry.get("url"),
@@ -274,15 +278,16 @@ def document_schema(entry: dict[str, Any]) -> DocumentSchema:
     )
 
 
-#: Countries in `count` are joined by bare commas; a comma inside one name
+#: Names in `count` (and `projectid`, `majtheme`) are joined by bare commas; a comma inside one name
 #: ("Korea, Republic of") is followed by a space.
-_COUNTRY_SEPARATOR = re.compile(r",(?!\s)")
+_LIST_SEPARATOR = re.compile(r",(?!\s)")
 
 
-def _countries(value: object) -> list[str]:
+def _comma_list(value: object) -> list[str]:
+    """The names in one of the API's comma-joined strings, as `count` and `majtheme` are."""
     if not isinstance(value, str):
         return []
-    return [name.strip() for name in _COUNTRY_SEPARATOR.split(value) if name.strip()]
+    return [name.strip() for name in _LIST_SEPARATOR.split(value) if name.strip()]
 
 
 def _numbered_list(value: object, field: str) -> list[str]:

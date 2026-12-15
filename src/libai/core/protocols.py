@@ -93,6 +93,25 @@ class Sink(Protocol):
 
 
 @runtime_checkable
+class RecordAware(Protocol):
+    """A Sink that wants the whole Record, not only its Chunks (a graph, say).
+
+    It holds what a Record's metadata links it to (Countries, Projects, a
+    Report), which no Chunk carries. The Pipeline writes a Record it has with
+    `replace_record`, and still removes a Record with `replace(key, [])`, since
+    by then there is no Record (ADR 0011).
+    """
+
+    async def replace_record(self, record: Record, chunks: Sequence[EmbeddedChunk]) -> None:
+        """Replace everything held for `record.key` with this Record and these Chunks.
+
+        Unlike `replace`, no Chunks does not remove the Record: it is still in
+        its Source, only with no text to index.
+        """
+        ...
+
+
+@runtime_checkable
 class Searchable(Protocol):
     """A Sink that can answer vector queries (a vector index, not a graph)."""
 

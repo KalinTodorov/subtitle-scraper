@@ -1,6 +1,9 @@
-# Postgres with pgvector, for the `pgvector` sink:  docker compose up -d
-# Then point the sink at it, e.g. PG_DSN=postgresql://libai:libai@localhost:5432/libai in .env.
-# The password here is for a local throwaway database only; set POSTGRES_PASSWORD to change it.
+# Postgres with pgvector, for the `pgvector` sink, and Neo4j, for the `neo4j` sink:
+#   docker compose up -d
+# Then point the sinks at them in .env, e.g. PG_DSN=postgresql://libai:libai@localhost:5432/libai
+# and NEO4J_PASSWORD=libai-graph (Neo4j's browser is at http://localhost:7474, user neo4j).
+# The passwords here are for local throwaway databases only; set POSTGRES_PASSWORD and
+# NEO4J_PASSWORD to change them (Neo4j wants at least 8 characters).
 services:
   postgres:
     image: pgvector/pgvector:pg17
@@ -17,6 +20,21 @@ services:
       interval: 2s
       timeout: 5s
       retries: 15
+  neo4j:
+    image: neo4j:5-community
+    environment:
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:-libai-graph}
+    ports:
+      - "7474:7474"   # the browser
+      - "7687:7687"   # Bolt, for the sink
+    volumes:
+      - neo4jdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:7474 || exit 1"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
 
 volumes:
   pgdata:
+  neo4jdata:
