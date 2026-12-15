@@ -63,6 +63,7 @@ from libai.extractors.text import TextExtractor, TextExtractorConfig
 from libai.extractors.txturl import TxtUrlExtractor, TxtUrlExtractorConfig
 from libai.mentions import IndicatorNameMatcher
 from libai.pipeline import Pipeline
+from libai.retrieval import RetrievalConfig, Retriever
 from libai.sinks.memory import MemorySink, MemorySinkConfig
 from libai.sinks.neo4j import Neo4jSink, Neo4jSinkConfig
 from libai.sinks.pgvector import PgVectorSink, PgVectorSinkConfig
@@ -273,6 +274,9 @@ class PipelineConfig(BaseModel):
     embedder: Spec
     sinks: list[Spec] = Field(min_length=1)
     state: Spec = Field(default_factory=lambda: {"type": "memory"})
+    #: How search retrieves (the Retriever). Optional: leaving it out keeps semantic
+    #: search. Its own keys are checked by RetrievalConfig when the Pipeline is built.
+    retrieval: Spec | None = None
     #: How libai_server answers questions (ADR 0005). Kept here so one file configures
     #: both, but the library never reads or builds it: the server does.
     answerer: Spec | None = None
@@ -352,13 +356,20 @@ def build_pipeline(config: PipelineConfig | Mapping[str, Any] | Path) -> Pipelin
     elif not isinstance(config, PipelineConfig):
         config = parse_config(config)
     embedder = EMBEDDERS.create(config.embedder)
+    # The chunker counts with the embedder itself: the batcher only embeds.
+    searching = embedder if config.concurrency == 1 else BatchingEmbedder(embedder)
+    sinks = [SINKS.create(spec) for spec in config.sinks]
+    try:
+        RetrievalConfig.model_validate(config.retrieval or {})
+    except ValidationError as exc:
+        raise ConfigError(f"retrieval: {exc}") from exc
     return Pipeline(
         connectors=[CONNECTORS.create(spec) for spec in config.sources],
         extractor=EXTRACTORS.create(config.extractor),
-        # The chunker counts with the embedder itself: the batcher only embeds.
         chunker=CHUNKERS.create(config.chunker)(embedder),
-        embedder=embedder if config.concurrency == 1 else BatchingEmbedder(embedder),
-        sinks=[SINKS.create(spec) for spec in config.sinks],
+        embedder=searching,
+        sinks=sinks,
         state=STATE_STORES.create(config.state),
         concurrency=config.concurrency,
+        retriever=Retriever(embedder=searching, sinks=sinks),
     )

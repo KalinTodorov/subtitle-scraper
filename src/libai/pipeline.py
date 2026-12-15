@@ -2,8 +2,13 @@
 
 The Pipeline knows only the Protocols in `libai.core`. It never names a
 concrete component; the factory in `libai.config` decides which ones it gets.
-The one other module it uses is `libai.report`, for the RunReport it returns:
-an observer like any other, built from core events only.
+Besides core it uses `libai.report`, for the RunReport it returns (an observer
+like any other, built from core events only), and `libai.retrieval` for search.
+
+Ingestion is the Pipeline's own work. Search it delegates to a Retriever
+(`libai.retrieval`): the factory hands it one built from the `retrieval:`
+section, and a Pipeline built without one searches its own Embedder and Sinks
+through a default Retriever. Either way the search logic lives in the Retriever.
 """
 
 from __future__ import annotations
@@ -49,7 +54,6 @@ from libai.core import (
     RecordStatus,
     RunFinished,
     RunStarted,
-    Searchable,
     SearchFilters,
     SearchHit,
     Sink,
@@ -63,10 +67,7 @@ from libai.core import (
 )
 from libai.core.errors import STAGE_ERRORS
 from libai.report import RunReport
-
-
-class SearchUnavailableError(RuntimeError):
-    """This Pipeline cannot search: none of its Sinks is Searchable (a vector index)."""
+from libai.retrieval import Retriever
 
 
 class GraphUnavailableError(RuntimeError):
@@ -91,6 +92,7 @@ class Pipeline:
         sinks: Sequence[Sink],
         state: StateStore,
         concurrency: int = 1,
+        retriever: Retriever | None = None,
     ) -> None:
         if not connectors:
             raise ValueError("A Pipeline needs at least one Connector")
@@ -110,6 +112,9 @@ class Pipeline:
         self.state = state
         #: How many Records are processed at once.
         self.concurrency = concurrency
+        #: The Retriever search delegates to; None means a default over this
+        #: Pipeline's own Embedder and Sinks, built when search is called.
+        self.retriever = retriever
         self._stack: AsyncExitStack | None = None
 
     # -- lifecycle ---------------------------------------------------------
@@ -445,6 +450,11 @@ class Pipeline:
                 for run_id in await self.state.runs()
             ]
 
+    async def events(self, run_id: str) -> Sequence[PipelineEvent]:
+        """Every event the StateStore kept for one Ingestion Run, in order."""
+        async with self._opened():
+            return await self.state.events(run_id)
+
     # -- inspection --------------------------------------------------------
 
     async def record_keys(self) -> Sequence[RecordKey]:
@@ -511,29 +521,24 @@ class Pipeline:
             raise _CannotDerive(_describe(error)) from error
         return content, tuple(chunks)
 
-    # -- retrieval ---------------------------------------------------------
-
-    async def events(self, run_id: str) -> Sequence[PipelineEvent]:
-        """Every event the StateStore kept for one Ingestion Run, in order."""
-        async with self._opened():
-            return await self.state.events(run_id)
+    # -- search (delegated to the Retriever) -------------------------------
 
     async def search(
         self, query: str, k: int = 5, filters: SearchFilters | None = None
     ) -> Sequence[SearchHit]:
-        """Return the `k` Chunks closest to `query`, best first, among those `filters` keeps."""
-        index = self._search_index()
-        async with self._opened():
-            vector = await self.embedder.embed_query(query)
-            return await index.search(vector, k, filters, embedder=self.embedder.identity)
+        """The `k` Chunks closest to `query`, best first, among those `filters` keeps.
 
-    def _search_index(self) -> Searchable:
-        for sink in self.sinks:
-            if isinstance(sink, Searchable):
-                return sink
-        raise SearchUnavailableError(
-            "This Pipeline cannot search: none of the configured Sinks supports search"
+        The Retriever answers: the one the factory built from `retrieval:`, or,
+        without one, a default over this Pipeline's current Embedder and Sinks.
+        The Pipeline opens its components for the call; the Retriever searches.
+        """
+        retriever = (
+            self.retriever
+            if self.retriever is not None
+            else Retriever(embedder=self.embedder, sinks=self.sinks)
         )
+        async with self._opened():
+            return await retriever.search(query, k, filters)
 
     # -- sync entry points (ADR 0001) ------------------------------------------
 

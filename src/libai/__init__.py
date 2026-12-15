@@ -34,8 +34,9 @@ from libai.core import (
     Stage,
     StageStarted,
 )
-from libai.pipeline import GraphUnavailableError, Pipeline, SearchUnavailableError
+from libai.pipeline import GraphUnavailableError, Pipeline
 from libai.report import RunReport
+from libai.retrieval import Retriever, SearchUnavailableError
 
 __all__ = [
     "Chunk",
@@ -60,6 +61,7 @@ __all__ = [
     "RecordRemoved",
     "RecordSkipped",
     "RecordState",
+    "Retriever",
     "RunFinished",
     "RunReport",
     "RunStarted",

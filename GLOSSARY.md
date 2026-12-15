@@ -64,6 +64,10 @@ _Avoid_: checksum
 A destination that holds indexed **Chunks** or the relationships between Records, such as a vector index or a knowledge graph. A Record is done only when every Sink holds it.
 _Avoid_: index (one kind of Sink), store, target
 
+**Retriever**:
+The part that turns a query into ranked **Chunks**, using the configured Embedder and the first Searchable **Sink**. It is separate from the Pipeline, which ingests; the Pipeline's search helpers delegate to it, and later retrieval features (keyword search, fusion, reranking) plug into it.
+_Avoid_: search engine, query engine
+
 **Ingestion Run**:
 One execution that reads **Records** from one or more **Sources** and brings the indexes in line with them. Unchanged Records are skipped, changed Records are replaced whole, and Records gone from their Source are removed, unless the run fetched that Source **Narrowed**.
 _Avoid_: job, sync, import

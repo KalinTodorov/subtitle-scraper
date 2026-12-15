@@ -52,9 +52,17 @@ the same version with `uv version X.Y.Z`, commit, then tag `vX.Y.Z` and push the
 - In `libai_server`, starting a run chooses its Sources and narrows any of them with
   settings written as YAML, and a run's Failed Records can be retried from its row in the
   run history or from its Run view.
+- A `Retriever` (`libai.retrieval`, exported from `libai`): turns a query into ranked
+  `SearchHit`s with the configured Embedder and the first Searchable Sink, separate from the
+  ingestion Pipeline. `build_pipeline()` builds one from an optional `retrieval:` config
+  section, empty today; leaving the section out keeps semantic search.
 
 ### Changed
 
+- `Pipeline.search()` and `search_sync()` delegate to a Retriever instead of searching
+  themselves, so the Pipeline no longer contains search logic and later retrieval features
+  plug into the Retriever. `SearchUnavailableError` now lives in `libai.retrieval` (still
+  exported from `libai`).
 - `Pipeline.search()` on a Pipeline with no Searchable Sink raises `SearchUnavailableError`
   (exported from `libai`) instead of `TypeError`.
 

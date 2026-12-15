@@ -46,6 +46,21 @@ def test_ingest_then_search_shows_source_path_and_position(
     assert any(line.startswith("2.") for line in lines)
 
 
+def test_search_works_with_a_retrieval_section(
+    config_file: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with config_file.open("a", encoding="utf-8") as config:
+        config.write("retrieval: {}\n")
+
+    assert main(["ingest", "--config", str(config_file)]) == 0
+    capsys.readouterr()
+
+    assert main(["search", "--config", str(config_file), "-k", "2", "mountain villages"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("1.")
+    assert "fixtures:roads.txt" in lines[0]
+
+
 def test_bad_config_exits_with_an_error_message(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

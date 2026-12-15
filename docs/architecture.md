@@ -29,7 +29,7 @@ How the abstractions map onto LlamaIndex's is in [llamaindex-comparison.md](llam
                                                          │ StateStore │  RecordState: done
                                                          └────────────┘
 
- search(query, k, filters) ─▶ Embedder.embed_query ─▶ first Sink that is Searchable ─▶ ranked SearchHits
+ search(query, k, filters) ─▶ the Retriever (a separate path; see Retrieval below) ─▶ ranked SearchHits
  inspect(key) ─▶ StateStore (state + Record) ─▶ Connector.load ─▶ Extractor ─▶ Chunker   (nothing written)
                                              └▶ every Sink that is Inspectable: chunks(key)
  neighbourhood(key) ─▶ first Sink that is Explorable ─▶ Neighbourhood (nodes and links)
@@ -60,11 +60,40 @@ Each Connector must name a different Source, or one's removal step would delete 
 Records; the Pipeline refuses two Connectors with the same `source`, and stops a run if a
 Connector yields a Record whose key names another Source.
 
-`Pipeline.search(query, k, filters)` embeds a query and asks the first `Searchable`
+### Retrieval through a Retriever (ticket 29)
+
+Ingestion and retrieval are separate paths. The Pipeline ingests; a **Retriever**
+(`libai/retrieval.py`) answers a query. It owns what used to be the Pipeline's search logic:
+
+```
+ search(query, k, filters)
+        │
+        ▼
+ ┌───────────┐  embed_query(query) → vector
+ │ Retriever │──────────────┐
+ └───────────┘              ▼
+                     first Sink that is Searchable ─▶ ranked SearchHits
+                     (search(vector, k, filters, embedder=…))
+```
+
+The Retriever embeds the query with the configured **Embedder** and asks the first `Searchable`
 **Sink** for the nearest **Chunks** among those the `SearchFilters` keep: any of several
-Sources, countries, languages or document types, and a date range. A Pipeline with no
-`Searchable` Sink raises `SearchUnavailableError`; the server's search page shows that, or an
+Sources, countries, languages or document types, and a date range. With no `Searchable` Sink it
+raises `SearchUnavailableError`; the server's search page shows that, or an
 `EmbedderMismatchError`, on the page instead of failing the request.
+
+`Pipeline.search(query, k, filters)` and `search_sync()` still work exactly as before, but now
+delegate: the Pipeline opens its components and hands the query to its Retriever. `build_pipeline()`
+builds that Retriever from the same Embedder and Sinks (the batched Embedder when `concurrency > 1`),
+reading the optional `retrieval:` section. A Pipeline built directly, without a Retriever, searches
+through a default one over its current Embedder and Sinks. Either way the search logic lives in the
+Retriever, so the later retrieval tickets (keyword search, hybrid fusion, reranking) plug into it
+instead of growing the Pipeline. The `retrieval:` section is empty today — semantic search needs no
+settings — and is the seam those settings join; an unknown key is a `ConfigError`.
+
+Like the components it uses, the Retriever is an async context manager that opens its Embedder and
+Sinks; `search()` assumes they are open (the Pipeline opens its own), and `search_sync()` opens them
+for one call.
 
 ### Inspecting one Record (ticket 23, ADR 0013)
 
@@ -282,7 +311,8 @@ libai/
   core/         models + Protocols + optional BaseComponent      ← depends on nothing in libai
   connectors/   extractors/   chunkers/   embedders/   sinks/   state/
                 concrete components                              ← depend on core (and http, for those that use it)
-  pipeline.py   orchestration                                    ← depends on core, and report for the RunReport it returns
+  pipeline.py   ingestion orchestration; search delegates        ← depends on core, report (RunReport) and retrieval
+  retrieval.py  the Retriever: query → ranked SearchHits         ← depends on core only
   report.py     RunReport: an observer summing up a run          ← depends on core only
   http.py       PacedHttpClient: paced, retried GETs              ← depends on core only; shared by the World Bank components
   mentions.py   IndicatorNameMatcher: a MentionFinder             ← depends on core only; handed to a graph Sink
@@ -372,6 +402,7 @@ chunker: {type: router, routes: {text/csv: {type: whole}}, default: {type: recur
 embedder: {type: fake}
 sinks: [{type: memory, path: .libai/index.json}]
 state: {type: sqlite, path: .libai/state.db}   # or {type: postgres, dsn: "${PG_DSN}"}
+# retrieval: {}   # optional: the Retriever's settings (semantic search needs none yet)
 ```
 
 The StateStore and the Sinks must persist together. If the state survives a run but a Sink
@@ -407,6 +438,11 @@ Positions. When both fail, the `ExtractionError` gives both reasons.
 The `neo4j` Sink takes an optional `mentions` section, built from its own `Registry` of
 `MentionFinder`s: `{type: indicator_names, indicators: {type: wdi}}` gives the Sink an
 `IndicatorNameMatcher` that reads the Indicators' names from a WDI Connector of its own.
+
+An optional `retrieval:` section configures the Retriever. `build_pipeline()` validates it
+against `RetrievalConfig` (empty today, so `retrieval: {}` is the whole of it) and builds the
+Retriever from the same Embedder and Sinks the Pipeline gets; leaving the section out keeps
+semantic search. An unknown key is a `ConfigError`, so a typo is caught rather than ignored.
 
 An `answerer:` section configures the server's Answerer. `PipelineConfig` keeps it so that one
 file configures both, but the library never reads it: `libai_server/config.py` builds it (ADR 0005).

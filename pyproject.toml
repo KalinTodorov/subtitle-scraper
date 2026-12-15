@@ -132,6 +132,7 @@ forbidden_modules = [
     "libai.core",
     "libai.config",
     "libai.pipeline",
+    "libai.retrieval",
     "libai.report",
     "libai.cli",
     "libai.connectors",
