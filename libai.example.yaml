@@ -28,6 +28,17 @@ embedder:
   #   type: sentence_transformers
   #   model: intfloat/multilingual-e5-small
   #   batch_size: 32
+  # OpenAI's API (needs libai[openai]; set OPENAI_API_KEY in .env; texts leave this
+  # machine; it cannot count tokens, so use chunker type: fixed):
+  #   type: openai
+  #   api_key: ${OPENAI_API_KEY}
+  #   model: text-embedding-3-small
+  # Or an Azure OpenAI deployment of that model:
+  #   type: azure_openai
+  #   api_key: ${AZURE_OPENAI_API_KEY}
+  #   endpoint: https://my-resource.openai.azure.com
+  #   deployment: my-embeddings
+  #   model: text-embedding-3-small
 sinks:
   - type: memory
     path: .libai/index.json   # snapshot so `search` can see what `ingest` wrote

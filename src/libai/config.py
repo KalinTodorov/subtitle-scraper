@@ -38,6 +38,12 @@ from libai.core import (
     Tokenizer,
 )
 from libai.embedders.fake import FakeEmbedder, FakeEmbedderConfig
+from libai.embedders.openai import (
+    AzureOpenAIEmbedder,
+    AzureOpenAIEmbedderConfig,
+    OpenAIEmbedder,
+    OpenAIEmbedderConfig,
+)
 from libai.embedders.sentence_transformers import (
     SentenceTransformerEmbedder,
     SentenceTransformerEmbedderConfig,
@@ -187,6 +193,8 @@ EMBEDDERS.register("fake", FakeEmbedderConfig, FakeEmbedder)
 EMBEDDERS.register(
     "sentence_transformers", SentenceTransformerEmbedderConfig, SentenceTransformerEmbedder
 )
+EMBEDDERS.register("openai", OpenAIEmbedderConfig, OpenAIEmbedder)
+EMBEDDERS.register("azure_openai", AzureOpenAIEmbedderConfig, AzureOpenAIEmbedder)
 SINKS.register("memory", MemorySinkConfig, MemorySink)
 SINKS.register("pgvector", PgVectorSinkConfig, PgVectorSink)
 STATE_STORES.register("memory", MemoryStateStoreConfig, MemoryStateStore)

@@ -31,6 +31,17 @@ dimensions; a French query finds an English Chunk). The model downloads from the
 Face Hub on first use. `model:` names another one; `batch_size:` sets how many texts go to
 it at once. E5's `query: `/`passage: ` prefixes are added for you; other models get none.
 
+## OpenAI or Azure OpenAI embeddings
+
+`pip install libai[openai]`, then
+`embedder: {type: openai, api_key: "${OPENAI_API_KEY}"}` with the key in the environment
+or `.env` (never in the YAML). The model defaults to `text-embedding-3-small` (1536
+dimensions); `dimensions:` asks a text-embedding-3 model for fewer. For an Azure OpenAI
+deployment, `type: azure_openai` with `endpoint:`, `deployment:` and `model:` (the model the
+deployment serves). Rate-limited requests are retried with backoff (`max_retries:`,
+`backoff:`), honouring the API's `Retry-After`. The texts leave this machine. These
+embedders cannot count tokens, so they need the character chunker (`type: fixed`).
+
 ## Postgres with pgvector
 
 `pip install libai[pgvector]`, `docker compose up -d`, then

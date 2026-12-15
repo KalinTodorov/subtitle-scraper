@@ -2,6 +2,16 @@
 
 What each piece of work taught, in a few lines. Decisions themselves live in `docs/adr/`.
 
+## 12: OpenAI and Azure OpenAI embedders (implemented and drafted by Claude; rewrite it in your own words)
+
+- **Fake at the transport, not the client.** `httpx.MockTransport` answers the embedder's real HTTP requests, so the tests see the URL, headers and JSON the embedder actually sends, and the `EmbedderContract` runs unchanged with no network.
+- **Inject the clock.** Retries wait, and tests must not. The constructor takes a `sleep` function (`asyncio.sleep` by default), so a test records each wait instead of waiting, and can check that `Retry-After` was honoured to the millisecond.
+- **Which failures to retry.** A 429 or a 5xx can succeed if you wait; a 400 or 401 will fail the same way every time. Retrying the second kind only adds delay and hides the real error.
+- **Jitter.** Exponential backoff alone makes every rate-limited client retry at the same moment. A random factor in each wait spreads them out.
+- **A SecretStr is not enough on its own.** It keeps the key out of reprs, but an API's error message can echo the key back, and that message ends up in exceptions and logs. The embedder removes the key from every failure message before it uses it.
+- **Two providers, one template.** OpenAI and Azure differ only in the URL and the header the key goes in. A generic base class does the batching, retries and checks, and each subclass implements those two abstract methods (the Template Method pattern).
+- **Identity is the model, not the deployment.** An Azure deployment's name is arbitrary, so the identity names the model it serves. Both providers report "openai", because the same model gives the same vectors wherever it runs.
+
 ## 11: Postgres StateStore (drafted by Claude; rewrite it in your own words)
 
 - **A contract suite pays off on the second backend.** `StateStoreContract` was written against SQLite; the Postgres store had to pass it unchanged, so "same behaviour as SQLite" became a test run, not a claim.

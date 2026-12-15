@@ -77,7 +77,8 @@ def test_unknown_component_type_lists_the_known_ones(tmp_path: Path) -> None:
 
     with pytest.raises(
         ConfigError,
-        match=r"embedder: unknown type 'telepathy' \(known: fake, sentence_transformers\)",
+        match=r"embedder: unknown type 'telepathy'"
+        r" \(known: azure_openai, fake, openai, sentence_transformers\)",
     ):
         build_pipeline(write_config(tmp_path, config))
 
