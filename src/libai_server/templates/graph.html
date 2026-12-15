@@ -5,8 +5,9 @@
 {% if error %}
 <p class="problem">{{ error }}</p>
 {% else %}
-<p class="hint">Its Countries, Projects and Report, the Indicators it mentions, and the other
-Documents of its Report. Click a Record to inspect it.</p>
+<p class="hint">What the graph links this Record to. For a Document: its Countries, Projects
+and Report, the Indicators it mentions, and the other Documents of its Report. Click a Record
+to inspect it.</p>
 <div id="graph"></div>
 <script type="application/json" id="elements">{{ elements | tojson }}</script>
 <script src="https://unpkg.com/cytoscape@3.30.4/dist/cytoscape.min.js"></script>
@@ -40,7 +41,7 @@ Documents of its Report. Click a Record to inspect it.</p>
   <tbody>
   {% for node in neighbourhood.nodes %}
     <tr><td>{{ node.kind }}</td>
-      <td>{% if node.key %}<a href="{{ record_url(node.key) }}">{{ node.title or node.name }}</a> <code>{{ node.key }}</code>{% else %}<code>{{ node.name }}</code>{% endif %}</td></tr>
+      <td>{% if node.key %}<a href="{{ record_url(node.key) }}">{{ node.label }}</a> <code>{{ node.key }}</code>{% else %}<code>{{ node.name }}</code>{% endif %}</td></tr>
   {% endfor %}
   </tbody>
 </table>

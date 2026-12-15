@@ -388,37 +388,31 @@ def _int(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
-def _record_node(key: RecordKey, title: str | None) -> GraphNode:
-    return GraphNode(kind="Record", name=str(key), title=title, key=key)
-
-
 def _neighbourhood(
     key: RecordKey,
     title: str | None,
-    links: Sequence[Mapping[str, Any]],
-    others: Sequence[Mapping[str, Any]],
+    link_rows: Sequence[Mapping[str, Any]],
+    other_rows: Sequence[Mapping[str, Any]],
 ) -> Neighbourhood:
     """The Neighbourhood from the rows of `_LINKS_OF` and `_SAME_REPORT`."""
-    record = _record_node(key, title)
-    nodes, edges = [record], []
-    for row in links:
+    record = GraphNode.record(key, title)
+    nodes, links = [record], []
+    for row in link_rows:
         if row["relationship"] is None:  # a Record that links to nothing
             continue
         kind = _NEIGHBOURS[row["relationship"]]
         node = GraphNode(kind=kind.label, name=str(row["neighbour"][kind.prop]))
         nodes.append(node)
-        edges.append(GraphLink(source=record.id, relationship=kind.relationship, target=node.id))
-    for row in others:
-        other = _record_node(
+        links.append(GraphLink(start=record.id, relationship=kind.relationship, end=node.id))
+    for row in other_rows:
+        other = GraphNode.record(
             RecordKey(source=row["source"], source_id=row["source_id"]), row["title"]
         )
-        report = GraphNode(kind=_VOLUME_OF.label, name=row["report"])
+        report = GraphNode(kind=_VOLUME_OF.label, name=str(row["report"]))
         if other not in nodes:  # a Record in two of the same Reports is one node
             nodes.append(other)
-        edges.append(
-            GraphLink(source=other.id, relationship=_VOLUME_OF.relationship, target=report.id)
-        )
-    return Neighbourhood(key=key, nodes=tuple(nodes), links=tuple(edges))
+        links.append(GraphLink(start=other.id, relationship=_VOLUME_OF.relationship, end=report.id))
+    return Neighbourhood(key=key, nodes=tuple(nodes), links=tuple(links))
 
 
 def _chunk_of(row: Mapping[str, Any]) -> Chunk:

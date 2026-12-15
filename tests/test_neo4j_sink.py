@@ -386,7 +386,7 @@ async def test_a_documents_neighbourhood_is_its_countries_projects_report_and_me
         ("Indicator", "AG.LND.AGRI.K2", None),
         ("Record", "documents-reports:2", "Document 2"),
     }, "the other volume of its Report, but no Topics and no Document of another Report"
-    assert {(link.source, link.relationship, link.target) for link in found.links} == {
+    assert {(link.start, link.relationship, link.end) for link in found.links} == {
         ("Record:documents-reports:1", "ABOUT", "Country:Kenya"),
         ("Record:documents-reports:1", "ABOUT", "Country:Uganda"),
         ("Record:documents-reports:1", "FROM_PROJECT", "Project:P163980"),

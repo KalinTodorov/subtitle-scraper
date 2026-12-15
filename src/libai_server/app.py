@@ -30,8 +30,8 @@ from libai import (
     SearchUnavailableError,
 )
 from libai_server.answering import Answer, Answerer, AnswerError
-from libai_server.graph import elements
-from libai_server.inspector import cut, graph_url, record_url
+from libai_server.graph import elements, graph_url
+from libai_server.inspector import cut, record_url
 from libai_server.live import RunInProgress, Runner, RunNotStarted
 from libai_server.view import STAGES, RunView
 

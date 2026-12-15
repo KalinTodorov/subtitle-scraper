@@ -24,6 +24,10 @@ _Avoid_: series, timeseries (fine for the metadata schema's name, not for the Re
 A place where a **Record**'s **Content** names an **Indicator**, by its name or its code. The graph links the Record to each Indicator it mentions, which ties a **Report** to the data it talks about.
 _Avoid_: reference, citation (fine for an answer citing **Chunks**, not for this)
 
+**Neighbourhood**:
+What the graph links one **Record** to, and what else meets it there. For a **Document**: its Countries, Projects and **Report**, the **Indicators** it mentions, and the other Documents of its Report.
+_Avoid_: subgraph, context (fine for the **Chunks** an answer is written from)
+
 **Answerer**:
 The server's part that answers a question from the **Chunks** a search returned, through a provider (an LLM behind an API, OpenRouter by default). It numbers the Chunks it sends, and the answer cites them as [1], [2]; a citation always names one of those Chunks.
 _Avoid_: generator, chatbot

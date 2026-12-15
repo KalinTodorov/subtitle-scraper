@@ -34,9 +34,9 @@ class TinyGraph:
     async def neighbourhood(self, key: RecordKey) -> Neighbourhood | None:
         if key not in self.held:
             return None
-        record = GraphNode(kind="Record", name=str(key), key=key)
+        record = GraphNode.record(key)
         kenya = GraphNode(kind="Country", name="Kenya")
-        link = GraphLink(source=record.id, relationship="ABOUT", target=kenya.id)
+        link = GraphLink(start=record.id, relationship="ABOUT", end=kenya.id)
         return Neighbourhood(key=key, nodes=(record, kenya), links=(link,))
 
 

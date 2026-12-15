@@ -312,18 +312,32 @@ class GraphNode(Frozen):
     title: str | None = None
     key: RecordKey | None = None
 
+    @classmethod
+    def record(cls, key: RecordKey, title: str | None = None) -> GraphNode:
+        """The node of the Record `key`."""
+        return cls(kind="Record", name=str(key), title=title, key=key)
+
     @property
     def id(self) -> str:
         """The node's id in its Neighbourhood, which links name as their ends."""
         return f"{self.kind}:{self.name}"
 
+    @property
+    def label(self) -> str:
+        """What to call the node on a page: a Record's title, else its name."""
+        return self.title or self.name
+
 
 class GraphLink(Frozen):
-    """A relationship between two nodes of a Neighbourhood, by their ids."""
+    """A relationship from one node of a Neighbourhood to another, by their ids.
 
-    source: str
+    Its ends are `start` and `end`, not source and target: a Source is where
+    Records come from.
+    """
+
+    start: str
     relationship: str
-    target: str
+    end: str
 
 
 class Neighbourhood(Frozen):

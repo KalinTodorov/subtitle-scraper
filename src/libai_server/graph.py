@@ -4,8 +4,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from libai import Neighbourhood
+from libai import Neighbourhood, RecordKey
 from libai_server.inspector import record_url
+
+
+def graph_url(key: RecordKey) -> str:
+    """The graph view of the Record `key`'s neighbourhood."""
+    return "/graph" + record_url(key).removeprefix("/records")
 
 
 def elements(neighbourhood: Neighbourhood) -> list[dict[str, Any]]:
@@ -18,7 +23,7 @@ def elements(neighbourhood: Neighbourhood) -> list[dict[str, Any]]:
     for node in neighbourhood.nodes:
         data: dict[str, Any] = {
             "id": node.id,
-            "label": node.title or node.name,
+            "label": node.label,
             "kind": node.kind,
             "focus": node.key == neighbourhood.key,
         }
@@ -28,9 +33,9 @@ def elements(neighbourhood: Neighbourhood) -> list[dict[str, Any]]:
     edges = [
         {
             "data": {
-                "id": f"{link.source}-{link.relationship}-{link.target}",
-                "source": link.source,
-                "target": link.target,
+                "id": f"{link.start}-{link.relationship}-{link.end}",
+                "source": link.start,
+                "target": link.end,
                 "label": link.relationship,
             }
         }
