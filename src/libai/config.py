@@ -26,6 +26,10 @@ from libai.chunkers.page_aware import PageAwareChunker, PageAwareChunkerConfig
 from libai.chunkers.recursive import RecursiveTokenChunker, RecursiveTokenChunkerConfig
 from libai.chunkers.router import ChunkerRouter
 from libai.chunkers.whole import WholeRecordChunker, WholeRecordChunkerConfig
+from libai.connectors.documents_reports import (
+    DocumentsReportsConnector,
+    DocumentsReportsConnectorConfig,
+)
 from libai.connectors.files import FileConnector, FileConnectorConfig
 from libai.core import (
     Chunker,
@@ -172,6 +176,7 @@ def _token_chunker[C: ComponentConfig](
 
 
 CONNECTORS.register("files", FileConnectorConfig, FileConnector)
+CONNECTORS.register("documents_reports", DocumentsReportsConnectorConfig, DocumentsReportsConnector)
 EXTRACTORS.register("text", TextExtractorConfig, TextExtractor)
 EXTRACTORS.register("pdf", PdfExtractorConfig, PdfExtractor)
 EXTRACTORS.register("pymupdf", PyMuPdfExtractorConfig, PyMuPdfExtractor)

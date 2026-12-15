@@ -5,6 +5,12 @@ sources:
     name: local-docs          # the Source name every Record carries
     path: ./tests/fixtures/docs
     pattern: "**/*"           # text and PDF files
+  # World Bank Documents & Reports (needs libai[worldbank]): the newest 50 Kenya
+  # Documents from 2020 on. Each PDF is downloaded only when its Fingerprint is new.
+  # - type: documents_reports
+  #   country: Kenya
+  #   start_date: 2020-01-01
+  #   max_records: 50
 extractor:
   type: router                # picks an extractor by each Record's MIME type
   routes:

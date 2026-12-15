@@ -13,6 +13,31 @@ uv run libai runs       # past Ingestion Runs, oldest first
 uv run libai search "travel time to the health post"
 ```
 
+## World Bank Documents & Reports
+
+`pip install libai[worldbank]`, then a source such as
+
+```yaml
+sources:
+  - type: documents_reports
+    country: Kenya              # count_exact, as the catalog spells it
+    language: English           # lang_exact
+    document_type: Policy Research Working Paper   # docty_exact
+    start_date: 2020-01-01      # strdate
+    max_records: 50             # the newest 50; leave out for all
+```
+
+ingests from the [v3 search API](https://search.worldbank.org/api/v3/wds), newest first.
+Each Document (one volume in one language) is one Record, keyed by its catalog id, with
+its `lupdate` (last update) as the Fingerprint: an unchanged Document is skipped without
+downloading its PDF. Its metadata holds the filter fields, the `report_number` shared by
+every volume and translation of its Report, and a typed `DocumentSchema` from
+[metadataschemas](https://github.com/worldbank/metadata-schemas) as `schema_metadata`
+(ADR 0002). Requests are at least `min_interval:` seconds apart (default 1): the catalog
+blocks clients that ask too fast. Rate limits and server errors are retried with backoff
+(`max_retries:`, `backoff:`), honouring `Retry-After`. Route `application/pdf` to a PDF
+extractor.
+
 ## PDF extraction and licensing
 
 PDFs are read with [pypdfium2](https://github.com/pypdfium2-team/pypdfium2) (PDFium,
