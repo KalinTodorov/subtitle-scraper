@@ -191,7 +191,10 @@ Content is loaded and extracted again from its Source, so a World Bank Document'
 downloads its PDF (ADR 0013). The Search page answers a query from the vector index: ranked
 Chunks with their score, Position, filter fields and text, narrowed by country, language
 and document type (comma-separated values allow several); each result links to its Record
-in the inspector. A Pipeline that cannot search says so on the page. The Answer page asks
+in the inspector. A Pipeline that cannot search says so on the page. With a `neo4j` Sink, a
+Record's page links to its neighbourhood in the graph: a Document's Countries, Projects and
+Report, the Indicators it mentions and the other Documents of its Report, drawn with
+cytoscape.js; click a Record there to inspect it. The Answer page asks
 an LLM to answer a question from the Chunks such a search finds, and to cite them: each
 numbered citation links to its Chunk, with its Position, and on to its Record. Answers come
 from [OpenRouter](https://openrouter.ai): set `OPENROUTER_API_KEY` in the environment or in
@@ -200,7 +203,7 @@ libai.yaml. The default is a free model (`:free`), which allows a limited number
 requests a day: a rate-limited or failed request says so on the page. The question and the
 Chunks leave this machine. The server is a
 separate package that uses only what `libai` exports (ADR 0005); an import-linter contract
-keeps it that way. The pages load HTMX from unpkg.com.
+keeps it that way. The pages load HTMX and cytoscape.js from unpkg.com.
 
 ## Development
 

@@ -297,3 +297,42 @@ class RecordInspection(Frozen):
         if self.content is None or holding.chunks is None:
             return None
         return holding.chunks == self.chunks
+
+
+class GraphNode(Frozen):
+    """One node of a Neighbourhood: a Record, or a Country, Project, Report or Indicator.
+
+    `name` names it among the nodes of its kind: a Record's key, a Country's
+    name, a Project's id, a Report's number, an Indicator's code. A Record node
+    also has its `key`, to inspect it, and its title if it has one.
+    """
+
+    kind: str
+    name: str
+    title: str | None = None
+    key: RecordKey | None = None
+
+    @property
+    def id(self) -> str:
+        """The node's id in its Neighbourhood, which links name as their ends."""
+        return f"{self.kind}:{self.name}"
+
+
+class GraphLink(Frozen):
+    """A relationship between two nodes of a Neighbourhood, by their ids."""
+
+    source: str
+    relationship: str
+    target: str
+
+
+class Neighbourhood(Frozen):
+    """What a graph Sink links one Record to, and what else meets it there.
+
+    For a Document: its Countries, Projects, Report and the Indicators it
+    mentions, and the other Documents of its Report, linked to that Report.
+    """
+
+    key: RecordKey
+    nodes: tuple[GraphNode, ...]
+    links: tuple[GraphLink, ...]

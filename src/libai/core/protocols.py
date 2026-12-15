@@ -20,6 +20,7 @@ from libai.core.models import (
     Content,
     EmbeddedChunk,
     EmbedderIdentity,
+    Neighbourhood,
     Record,
     RecordKey,
     RecordState,
@@ -137,6 +138,15 @@ class Inspectable(Protocol):
 
     async def chunks(self, key: RecordKey) -> Sequence[Chunk]:
         """Every Chunk held for this Record, in ordinal order; none if it holds none."""
+        ...
+
+
+@runtime_checkable
+class Explorable(Protocol):
+    """A Sink that can show the neighbourhood of one Record (a graph, not a vector index)."""
+
+    async def neighbourhood(self, key: RecordKey) -> Neighbourhood | None:
+        """What the Record links to and what else meets it there; None if it is not held."""
         ...
 
 

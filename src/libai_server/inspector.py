@@ -14,6 +14,11 @@ def record_url(key: RecordKey) -> str:
     return f"/records/{quote(key.source, safe='')}/{quote(key.source_id, safe='/')}"
 
 
+def graph_url(key: RecordKey) -> str:
+    """The graph view of the Record `key`'s neighbourhood."""
+    return "/graph" + record_url(key).removeprefix("/records")
+
+
 @dataclass(frozen=True)
 class Cut:
     """Where a Chunk starts (`opens`) or ends, inside a section's text."""

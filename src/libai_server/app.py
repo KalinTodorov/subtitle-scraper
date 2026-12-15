@@ -1,5 +1,6 @@
 """The FastAPI app: run history, the live Run view over SSE, the Record inspector,
-search, and answers that cite the Chunks they came from.
+a Record's neighbourhood in the graph, search, and answers that cite the Chunks
+they came from.
 
 Pages are rendered on the server; HTMX's SSE extension applies the fragments
 the stream sends, each one the row of the Record an event was about plus the
@@ -20,6 +21,7 @@ from fastapi.templating import Jinja2Templates
 
 from libai import (
     EmbedderMismatchError,
+    GraphUnavailableError,
     Pipeline,
     PipelineEvent,
     RecordKey,
@@ -28,7 +30,8 @@ from libai import (
     SearchUnavailableError,
 )
 from libai_server.answering import Answer, Answerer, AnswerError
-from libai_server.inspector import cut, record_url
+from libai_server.graph import elements
+from libai_server.inspector import cut, graph_url, record_url
 from libai_server.live import RunInProgress, Runner, RunNotStarted
 from libai_server.view import STAGES, RunView
 
@@ -65,6 +68,7 @@ def create_app(pipeline: Pipeline, answerer: Answerer | None = None) -> FastAPI:
     templates = Jinja2Templates(directory=TEMPLATES)
     templates.env.globals["stages"] = STAGES
     templates.env.globals["record_url"] = record_url
+    templates.env.globals["graph_url"] = graph_url
 
     @app.get("/", response_class=HTMLResponse)
     async def history(request: Request) -> HTMLResponse:
@@ -233,6 +237,24 @@ def create_app(pipeline: Pipeline, answerer: Answerer | None = None) -> FastAPI:
         sections = cut(inspection.content, inspection.chunks) if inspection.content else []
         context = {"inspection": inspection, "sections": sections}
         return templates.TemplateResponse(request, "record.html", context)
+
+    @app.get("/graph/{source}/{source_id:path}", response_class=HTMLResponse)
+    async def graph(request: Request, source: str, source_id: str) -> HTMLResponse:
+        """A Record's neighbourhood in the graph, drawn with cytoscape.js.
+
+        A Pipeline with no graph Sink says so on the page.
+        """
+        key = RecordKey(source=source, source_id=source_id)
+        context: dict[str, object] = {"key": key, "error": None}
+        try:
+            neighbourhood = await pipeline.neighbourhood(key)
+        except GraphUnavailableError as exc:
+            context["error"] = str(exc)
+        else:
+            if neighbourhood is None:
+                raise HTTPException(404, f"The graph holds no Record {key}")
+            context |= {"neighbourhood": neighbourhood, "elements": elements(neighbourhood)}
+        return templates.TemplateResponse(request, "graph.html", context)
 
     return app
 

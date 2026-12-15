@@ -50,7 +50,10 @@ from libai.core import (
     ComponentConfig,
     EmbeddedChunk,
     FilterFields,
+    GraphLink,
+    GraphNode,
     MentionFinder,
+    Neighbourhood,
     Position,
     Record,
     RecordKey,
@@ -127,6 +130,26 @@ UNWIND $chunks AS chunk
 CREATE (c:Chunk)
 SET c = chunk
 CREATE (c)-[:PART_OF]->(r)
+"""
+
+
+#: The links a Record's neighbourhood shows, by relationship. Not Topics: a Document
+#: has many, and a Topic links it to too many others to show.
+_NEIGHBOURS = {kind.relationship: kind for kind in (_ABOUT, _FROM_PROJECT, _VOLUME_OF, _MENTIONS)}
+
+_LINKS_OF = f"""
+MATCH (r:Record {{key: $key}})
+OPTIONAL MATCH (r)-[link:{"|".join(_NEIGHBOURS)}]->(n)
+RETURN r.title AS title, type(link) AS relationship, properties(n) AS neighbour
+"""
+
+#: The other Records of the Record's Reports (the other volumes and translations).
+_SAME_REPORT = """
+MATCH (r:Record {key: $key})-[:VOLUME_OF]->(report:Report)<-[:VOLUME_OF]-(other:Record)
+WHERE other <> r
+RETURN report.number AS report, other.source AS source, other.source_id AS source_id,
+       other.title AS title
+ORDER BY report, other.volume, other.key
 """
 
 
@@ -260,6 +283,21 @@ class Neo4jSink(BaseComponent[Neo4jSinkConfig]):
         )
         return [_chunk_of(row) for row in records]
 
+    async def neighbourhood(self, key: RecordKey) -> Neighbourhood | None:
+        """The Record's Countries, Projects, Reports and the Indicators it mentions,
+        and the other Records of its Reports (`Explorable`); None if it is not held.
+        """
+
+        async def work(tx: AsyncManagedTransaction) -> Neighbourhood | None:
+            links = [row async for row in await tx.run(_LINKS_OF, key=str(key))]
+            if not links:
+                return None
+            others = [row async for row in await tx.run(_SAME_REPORT, key=str(key))]
+            return _neighbourhood(key, links[0]["title"], links, others)
+
+        async with self._db.session(database=self.config.database) as session:
+            return await session.execute_read(work)
+
     async def _write(
         self,
         key: RecordKey,
@@ -348,6 +386,39 @@ def _text(value: object) -> str | None:
 
 def _int(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _record_node(key: RecordKey, title: str | None) -> GraphNode:
+    return GraphNode(kind="Record", name=str(key), title=title, key=key)
+
+
+def _neighbourhood(
+    key: RecordKey,
+    title: str | None,
+    links: Sequence[Mapping[str, Any]],
+    others: Sequence[Mapping[str, Any]],
+) -> Neighbourhood:
+    """The Neighbourhood from the rows of `_LINKS_OF` and `_SAME_REPORT`."""
+    record = _record_node(key, title)
+    nodes, edges = [record], []
+    for row in links:
+        if row["relationship"] is None:  # a Record that links to nothing
+            continue
+        kind = _NEIGHBOURS[row["relationship"]]
+        node = GraphNode(kind=kind.label, name=str(row["neighbour"][kind.prop]))
+        nodes.append(node)
+        edges.append(GraphLink(source=record.id, relationship=kind.relationship, target=node.id))
+    for row in others:
+        other = _record_node(
+            RecordKey(source=row["source"], source_id=row["source_id"]), row["title"]
+        )
+        report = GraphNode(kind=_VOLUME_OF.label, name=row["report"])
+        if other not in nodes:  # a Record in two of the same Reports is one node
+            nodes.append(other)
+        edges.append(
+            GraphLink(source=other.id, relationship=_VOLUME_OF.relationship, target=report.id)
+        )
+    return Neighbourhood(key=key, nodes=tuple(nodes), links=tuple(edges))
 
 
 def _chunk_of(row: Mapping[str, Any]) -> Chunk:

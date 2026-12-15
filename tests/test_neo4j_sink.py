@@ -356,3 +356,50 @@ async def test_a_document_meets_the_records_of_the_indicators_it_mentions(
     assert {(link, name) for link, name in links if link != "ON_TOPIC"} == {
         ("DESCRIBES", "AG.LND.AGRI.K2")
     }
+
+
+# -- A Record's neighbourhood -------------------------------------------------
+
+
+async def test_a_documents_neighbourhood_is_its_countries_projects_report_and_mentions(
+    neo4j_server: tuple[str, str, str], graph: Driver
+) -> None:
+    second_volume = document("2", report_number="PAD123", volume=2, countries=["Kenya"])
+    other_report = document("3", report_number="WPS9488", countries=["Kenya"])
+    sink = indicator_sink(neo4j_server)
+    async with sink:
+        await sink.replace_record(
+            KENYA_ROADS, chunks_of(KENYA_ROADS, "Agricultural land (sq. km) along the roads.")
+        )
+        for record in (second_volume, other_report):
+            await sink.replace_record(record, chunks_of(record, "text"))
+        found = await sink.neighbourhood(KENYA_ROADS.key)
+
+    assert found is not None
+    assert found.key == KENYA_ROADS.key
+    assert {(n.kind, n.name, n.title) for n in found.nodes} == {
+        ("Record", "documents-reports:1", "Document 1"),
+        ("Country", "Kenya", None),
+        ("Country", "Uganda", None),
+        ("Project", "P163980", None),
+        ("Report", "PAD123", None),
+        ("Indicator", "AG.LND.AGRI.K2", None),
+        ("Record", "documents-reports:2", "Document 2"),
+    }, "the other volume of its Report, but no Topics and no Document of another Report"
+    assert {(link.source, link.relationship, link.target) for link in found.links} == {
+        ("Record:documents-reports:1", "ABOUT", "Country:Kenya"),
+        ("Record:documents-reports:1", "ABOUT", "Country:Uganda"),
+        ("Record:documents-reports:1", "FROM_PROJECT", "Project:P163980"),
+        ("Record:documents-reports:1", "VOLUME_OF", "Report:PAD123"),
+        ("Record:documents-reports:1", "MENTIONS", "Indicator:AG.LND.AGRI.K2"),
+        ("Record:documents-reports:2", "VOLUME_OF", "Report:PAD123"),
+    }
+    [sibling] = [n for n in found.nodes if n.name == "documents-reports:2"]
+    assert sibling.key == second_volume.key, "a Record node names its Record, to inspect it"
+
+
+async def test_a_record_the_graph_does_not_hold_has_no_neighbourhood(sink: Neo4jSink) -> None:
+    async with sink:
+        await sink.replace_record(KENYA_ROADS, chunks_of(KENYA_ROADS, "text"))
+        await sink.replace(KENYA_ROADS.key, [])
+        assert await sink.neighbourhood(KENYA_ROADS.key) is None

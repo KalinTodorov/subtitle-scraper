@@ -31,6 +31,7 @@ Terms in **bold** are defined in [GLOSSARY.md](../GLOSSARY.md). Decisions are re
  search(query, k, filters) ─▶ Embedder.embed_query ─▶ first Sink that is Searchable ─▶ ranked SearchHits
  inspect(key) ─▶ StateStore (state + Record) ─▶ Connector.load ─▶ Extractor ─▶ Chunker   (nothing written)
                                              └▶ every Sink that is Inspectable: chunks(key)
+ neighbourhood(key) ─▶ first Sink that is Explorable ─▶ Neighbourhood (nodes and links)
 ```
 
 An **Ingestion Run** (`Pipeline.run()`) brings every Sink in line with every **Source**,
@@ -77,6 +78,17 @@ Content Hash, and a `SinkHolding` per Sink with the Chunks it holds, or None if 
 holds exactly today's Chunks. If the Content cannot be worked out (no stored Record, no Connector for its Source,
 a stage failing), `problem` says why and the rest is still there. The server's Record inspector
 shows it, with each Chunk's start and end marked in the Content by character offset.
+
+### A Record's neighbourhood (ticket 26)
+
+`Pipeline.neighbourhood(key)` asks the first `Explorable` Sink (the Neo4j Sink) what it links
+the Record to: a `Neighbourhood` of `GraphNode`s and `GraphLink`s, or None if the graph does not
+hold the Record. For a Document that is its Countries, Projects and Report, the Indicators it
+mentions, and the other Documents of its Report, linked to that Report; not its Topics, which
+would link it to too many others to show. The model is a plain graph (a node has a kind and a
+name, a Record node its key and title), so the core names no World Bank field. A Pipeline with
+no `Explorable` Sink raises `GraphUnavailableError`. The server's graph view
+(`/graph/<source>/<source id>`, linked from the Record inspector) draws it with cytoscape.js.
 
 ### Filter fields and the embedder binding (ADR 0010)
 

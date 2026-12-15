@@ -38,6 +38,7 @@ from libai.core import (
     Embedder,
     EmbedderIdentity,
     EmbedderMismatchError,
+    Explorable,
     Extractor,
     FilterFields,
     Inspectable,
@@ -634,6 +635,26 @@ class SinkContract:
                 assert list(await s.chunks(key)) == []
                 assert len(await s.chunks(other)) == 1
                 assert list(await s.chunks(make_record("never").key)) == []
+
+        run(check())
+
+    # -- Explorable Sinks only --------------------------------------------
+
+    def test_an_explorable_sink_shows_the_neighbourhood_of_a_record_it_holds(
+        self, sink: Sink, dimensions: int
+    ) -> None:
+        async def check() -> None:
+            async with opened(sink) as s:
+                if not isinstance(s, Explorable):
+                    pytest.skip(f"{type(s).__name__} is not Explorable")
+                key = make_record("one").key
+                assert await s.neighbourhood(key) is None
+                await s.replace(key, _embedded(key, 2, dimensions))
+                found = await s.neighbourhood(key)
+                assert found is not None and found.key == key
+                assert key in [node.key for node in found.nodes], "the Record is a node"
+                await s.replace(key, [])
+                assert await s.neighbourhood(key) is None
 
         run(check())
 

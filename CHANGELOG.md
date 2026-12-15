@@ -37,6 +37,13 @@ the same version with `uv version X.Y.Z`, commit, then tag `vX.Y.Z` and push the
   comes only from `OPENROUTER_API_KEY`. A rate-limited or failed request says so on the page.
 - An optional `answerer:` section in the config, which the library keeps for the server
   and never reads.
+- `Pipeline.neighbourhood(key)`: what the graph links a Record to, as a `Neighbourhood` of
+  `GraphNode`s and `GraphLink`s (exported from `libai`), from an optional `Explorable` Sink
+  Protocol that the Neo4j Sink implements and `SinkContract` checks. A Pipeline with no
+  graph raises `GraphUnavailableError`.
+- The graph view in `libai_server` (`/graph/...`, linked from each Record's page): a
+  Document's Countries, Projects and Report, the Indicators it mentions and the other
+  Documents of its Report, drawn with cytoscape.js; each Record in it opens in the inspector.
 
 ### Changed
 

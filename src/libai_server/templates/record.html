@@ -4,6 +4,7 @@
 {% block title %}{{ inspection.key }} · LibAI{% endblock %}
 {% block content %}
 <h1>Record <code>{{ inspection.key }}</code></h1>
+<p><a href="{{ graph_url(inspection.key) }}">Its neighbourhood in the graph</a></p>
 
 <h2>State</h2>
 <table>

@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}Graph of {{ key }} · LibAI{% endblock %}
+{% block content %}
+<h1>Graph of <a class="key" href="{{ record_url(key) }}">{{ key }}</a></h1>
+{% if error %}
+<p class="problem">{{ error }}</p>
+{% else %}
+<p class="hint">Its Countries, Projects and Report, the Indicators it mentions, and the other
+Documents of its Report. Click a Record to inspect it.</p>
+<div id="graph"></div>
+<script type="application/json" id="elements">{{ elements | tojson }}</script>
+<script src="https://unpkg.com/cytoscape@3.30.4/dist/cytoscape.min.js"></script>
+<script>
+  const colours = {Record: "#0b5cad", Country: "#1a7f37", Project: "#8250df",
+                   Report: "#b35900", Indicator: "#a40e26"};
+  const graph = cytoscape({
+    container: document.getElementById("graph"),
+    elements: JSON.parse(document.getElementById("elements").textContent),
+    style: [
+      {selector: "node", style: {
+        "label": "data(label)", "font-size": 11, "text-wrap": "ellipsis", "text-max-width": 160,
+        "background-color": el => colours[el.data("kind")] || "#57606a"}},
+      {selector: "node[?focus]", style: {"width": 44, "height": 44, "font-weight": "bold"}},
+      {selector: "node[href]", style: {"shape": "round-rectangle"}},
+      {selector: "edge", style: {
+        "label": "data(label)", "font-size": 9, "color": "#57606a", "width": 1.5,
+        "curve-style": "bezier", "target-arrow-shape": "triangle"}},
+    ],
+    // The Record in the middle, what it links to around it, other Records outside.
+    layout: {name: "concentric", minNodeSpacing: 40,
+             concentric: n => n.data("focus") ? 3 : n.data("href") ? 1 : 2,
+             levelWidth: () => 1},
+  });
+  graph.on("tap", "node[href]", event => { window.location = event.target.data("href"); });
+</script>
+
+<h2>Nodes</h2>
+<table>
+  <thead><tr><th>Kind</th><th>Node</th></tr></thead>
+  <tbody>
+  {% for node in neighbourhood.nodes %}
+    <tr><td>{{ node.kind }}</td>
+      <td>{% if node.key %}<a href="{{ record_url(node.key) }}">{{ node.title or node.name }}</a> <code>{{ node.key }}</code>{% else %}<code>{{ node.name }}</code>{% endif %}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% endblock %}

@@ -31,9 +31,11 @@ from libai.core import (
     EmbeddedChunk,
     Embedder,
     EmbeddingError,
+    Explorable,
     Extractor,
     FilterFields,
     Inspectable,
+    Neighbourhood,
     Observer,
     PipelineEvent,
     Record,
@@ -65,6 +67,10 @@ from libai.report import RunReport
 
 class SearchUnavailableError(RuntimeError):
     """This Pipeline cannot search: none of its Sinks is Searchable (a vector index)."""
+
+
+class GraphUnavailableError(RuntimeError):
+    """This Pipeline cannot show a neighbourhood: none of its Sinks is Explorable (a graph)."""
 
 
 class Pipeline:
@@ -420,6 +426,23 @@ class Pipeline:
                 return RecordInspection(state=state, problem=str(reason), sinks=sinks)
             return RecordInspection(state=state, content=content, chunks=chunks, sinks=sinks)
 
+    async def neighbourhood(self, key: RecordKey) -> Neighbourhood | None:
+        """What the graph links the Record `key` to; None if the graph does not hold it.
+
+        It comes from the first Sink that is `Explorable` (the Neo4j Sink).
+        """
+        graph = self._graph()
+        async with self._opened():
+            return await graph.neighbourhood(key)
+
+    def _graph(self) -> Explorable:
+        for sink in self.sinks:
+            if isinstance(sink, Explorable):
+                return sink
+        raise GraphUnavailableError(
+            "This Pipeline has no graph: none of the configured Sinks can show a neighbourhood"
+        )
+
     async def _derive(self, state: RecordState) -> tuple[Content, tuple[Chunk, ...]]:
         """Load, extract and chunk the Record `state` keeps, as a run would."""
         record = state.record
@@ -490,6 +513,10 @@ class Pipeline:
     def inspect_sync(self, key: RecordKey) -> RecordInspection | None:
         """`inspect()` for callers without an event loop."""
         return asyncio.run(self.inspect(key))
+
+    def neighbourhood_sync(self, key: RecordKey) -> Neighbourhood | None:
+        """`neighbourhood()` for callers without an event loop."""
+        return asyncio.run(self.neighbourhood(key))
 
     def search_sync(
         self, query: str, k: int = 5, filters: SearchFilters | None = None
