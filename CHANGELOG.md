@@ -34,6 +34,6 @@ The first release.
 - Embedders: sentence-transformers (the `sentence-transformers` extra), and OpenAI or
   Azure OpenAI (the `openai` extra).
 - Sinks: memory, pgvector with filtered search (the `pgvector` extra), and a Neo4j graph of
-  Records, Countries, Projects, Topics, Reports and the indicators a Record mentions (the
+  Records, Countries, Projects, Topics, Reports and the Indicators a Record Mentions (the
   `neo4j` extra).
 - Retrieval evaluation: recall@k and MRR over a labelled question set (`libai.evaluation`).

@@ -5,16 +5,17 @@ name: CI
 
 on:
   push:
-    branches: ["**"]
-  pull_request:
+    branches: ["**"]  # tags go through release.yml, which calls this workflow
   workflow_call:
 
 permissions:
   contents: read
 
+# A newer push to the same branch cancels the older run. Called from release.yml, github.*
+# describes the caller, so the group is one per tag and a release never cancels another.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'workflow_call' }}
+  cancel-in-progress: true
 
 jobs:
   checks:
