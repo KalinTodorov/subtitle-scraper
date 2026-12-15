@@ -1,6 +1,7 @@
 # Architecture
 
 Terms in **bold** are defined in [GLOSSARY.md](../GLOSSARY.md). Decisions are recorded in [adr/](adr/).
+How the abstractions map onto LlamaIndex's is in [llamaindex-comparison.md](llamaindex-comparison.md).
 
 ## The pipeline
 
@@ -224,6 +225,56 @@ one call at a time (a lock around their connection), PDFium and PyMuPDF run unde
 and `PacedHttpClient` spaces out request starts but lets downloads overlap. Chunking and
 the fake embedder run on the event loop, so they never overlap with each other.
 
+### Retrieval evaluation (ticket 20)
+
+`libai.evaluation` scores any search, a function from a query and `k` to `SearchHit`s
+(`Pipeline.search`, say), against `LabelledQuestion`s. A label names the Record that answers
+the question and one or more evidence quotes from its Content, never a Chunk. A hit is relevant
+when its Chunk comes from that Record and holds a quote (`is_evidence`, ignoring case and line
+breaks), so one labelled set scores indexes built with any chunker. `evaluate(search,
+questions, ks)` returns an `Evaluation`: recall@k, MRR, Record-level recall (the right Record
+by any Chunk) and each question's ranks.
+
+`benchmarks/retrieval.py` builds a Pipeline from a YAML file with no chunker, ingests the same
+Records once per chunker into a fresh memory Sink (downloading each payload once), and evaluates
+each index. It also reports how many questions are reachable at all: whether some Chunk holds the
+evidence whole. The results and what they taught are in [learning-log.md](learning-log.md).
+
+## The server (`libai_server`, ADR 0005)
+
+`libai-server` builds the Pipeline from `libai.yaml` with `build_pipeline`, builds the Answerer
+from the same file's `answerer:` section, and serves `create_app(pipeline, answerer,
+config=...)`: a FastAPI app rendering Jinja templates, with HTMX for the forms and Server-Sent
+Events for live runs. The app keeps the Pipeline open while it serves. Every page is built from
+the library's public API, and each one stands for a part of it:
+
+| Page | Route | Uses |
+|---|---|---|
+| Run history; start runs, retry | `/`, `POST /runs`, `POST /runs/{id}/retry` | `runs()`, `run(connectors=...)`, `build_connector`, `retry()` |
+| Run view, live or replayed | `/runs/{id}`, `/runs/{id}/events` (SSE) | `events(run_id)`, the events of a running run |
+| Records and the Record inspector | `/records`, `/records/{source}/{source id}` | `record_keys()`, `inspect()` |
+| Graph view | `/graph/{source}/{source id}` | `neighbourhood()` |
+| Search playground | `/search` | `search(query, k, filters)` |
+| Answer view | `/answer` | `search()`, then the Answerer |
+
+A run started from the UI is launched by the `Runner` (`live.py`) as a background task, one at a
+time. Its only observer is a `LiveRun`, which keeps the run's events in memory and wakes whoever
+follows them, so any number of pages can follow from wherever they joined. `RunView` (`view.py`)
+folds events into one row per Record with the stage it reached. The Run view renders the events
+so far; the SSE stream sends each later event as an HTML fragment with its place in the run as
+its id, so a browser that reconnects resumes where it left off. A run that is not live is replayed
+from the StateStore's events through the same `RunView`, so a past run looks like a live one.
+
+The `Answerer` (`answering.py`) numbers the hits, asks a `Provider` (a Protocol:
+`OpenRouterProvider` in `openrouter.py` is the only one) to answer from them citing `[1]`, `[2]`,
+and links a citation only when its number names a Chunk that was sent. Without an
+`OPENROUTER_API_KEY` there is no Answerer, and every other page works.
+
+An error that is about the request is shown on its page, and the server goes on:
+`SearchUnavailableError`, `EmbedderMismatchError`, `GraphUnavailableError`, `AnswerError`, a
+refused run request (`RunRequestError`), a run already going (`RunInProgress`) or a run that
+ended before its first event (`RunNotStarted`).
+
 ## Packages and the dependency rule
 
 ```
@@ -239,7 +290,9 @@ libai/
   config.py     composition root: YAML → wired Pipeline          ← the only module naming concrete classes
   cli.py        `libai ingest` / `retry` / `runs` / `search`   ← uses the public API
   testing/      contract test suites, one per Protocol           ← depends on core (and pytest)
-libai_server/   web UI: run history, a live Run view over SSE, the Record inspector, search, answers ← uses only what `libai` exports (ADR 0005)
+libai_server/   web UI: run history, starting and retrying runs, a live Run view over SSE,
+                the Record inspector, the graph view, search, answers ← uses only what `libai` exports (ADR 0005)
+benchmarks/     scripts, not packaged: chunkers compared by retrieval, concurrency timed
 ```
 
 **The dependency rule:** dependencies point inward, towards `core`. `core` imports nothing
@@ -272,7 +325,7 @@ an earlier stage produced.
 
 One `typing.Protocol` per stage. They are structural: any class with the right async methods
 qualifies, without inheriting from anything. Every method is `async` (ADR 0001); the
-Pipeline offers `run_sync()`, `retry_sync()`, `runs_sync()`, `events_sync()`, `record_keys_sync()`, `inspect_sync()` and `search_sync()` for callers without an event loop.
+Pipeline offers `run_sync()`, `retry_sync()`, `runs_sync()`, `events_sync()`, `record_keys_sync()`, `inspect_sync()`, `neighbourhood_sync()` and `search_sync()` for callers without an event loop.
 
 | Protocol | Role | Skeleton implementation |
 |---|---|---|
@@ -285,6 +338,7 @@ Pipeline offers `run_sync()`, `retry_sync()`, `runs_sync()`, `events_sync()`, `r
 | `RecordAware` | `replace_record(record, chunks)`: a Sink that wants the whole Record, not only its Chunks, because it keeps what the Record's metadata links it to (ADR 0011). The Pipeline writes a Record to it this way; removal is still `replace(key, [])`. | `Neo4jSink`: `(:Chunk)-[:PART_OF]->(:Record)`, and from the Record `ABOUT` each `:Country`, `FROM_PROJECT` each `:Project`, `ON_TOPIC` each `:Topic` and `VOLUME_OF` its `:Report`, read from `Record.metadata` (`countries`, `project_ids`, `topics`, `report_number`). Those nodes are shared, so the Documents of one Report meet at it; one no Record links to any more is deleted. An Indicator's Record (`metadata["indicator"]`) `DESCRIBES` its `:Indicator`, and, given a `MentionFinder`, any Record `MENTIONS` each `:Indicator` its Chunks name (ADR 0012) |
 | `Inspectable` | `chunks(key)`: a Sink that can list the Chunks it holds for one Record, in ordinal order, for the Record inspector (ADR 0013). | `MemorySink`; `PgVectorSink`; `Neo4jSink` (filter fields read from the Record node) |
 | `Searchable` | `search(vector, k, filters, embedder=…)`: a Sink that can answer vector queries, filtered, from the embedder it is bound to. | `MemorySink`; `PgVectorSink` (filters and ranks in one SQL query, HNSW index with iterative scans) |
+| `Explorable` | `neighbourhood(key)`: a Sink that can show what one Record links to, for the graph view. | `Neo4jSink` |
 | `MentionFinder` | `find(text)` → the codes of the Indicators the text mentions. A graph Sink asks it about each Chunk (ADR 0012). | `IndicatorNameMatcher`: reads the Indicators' names from a Connector (the WDI one) when it opens, then matches each full name or code, ignoring case and line breaks, the longest name winning |
 | `Observer` | `notify(event)`: hears every event of a run, in order. | `RunReport`; the CLI's progress display |
 | `StateStore` | `get(key)` / `put(state)`, the state carrying the Record as last fetched (ADR 0013); `keys(source)` lists a Source's Records; `delete(key)` forgets one; `add_event(event)`, `runs()` and `events(run_id)` keep each run's events. | `MemoryStateStore`; `SqliteStateStore` keeps state in a file between runs; the optional `PostgresStateStore` keeps the same tables in Postgres, named from a `prefix` |
@@ -350,6 +404,13 @@ Bank Documents, `{type: fallback, primary: {type: pdf}, secondary: {type: txturl
 the catalog's text file when a PDF is damaged or scanned. That Content has no page
 Positions. When both fail, the `ExtractionError` gives both reasons.
 
+The `neo4j` Sink takes an optional `mentions` section, built from its own `Registry` of
+`MentionFinder`s: `{type: indicator_names, indicators: {type: wdi}}` gives the Sink an
+`IndicatorNameMatcher` that reads the Indicators' names from a WDI Connector of its own.
+
+An `answerer:` section configures the server's Answerer. `PipelineConfig` keeps it so that one
+file configures both, but the library never reads it: `libai_server/config.py` builds it (ADR 0005).
+
 **Secrets** are never written in YAML. A value such as `${API_KEY}` is replaced from the
 environment, or else from `.env` (read with pydantic-settings). A missing variable is a
 `ConfigError` that names it.
@@ -404,7 +465,7 @@ manager (as the Pipeline does) and closes it afterwards. Checks run their async 
 | `ExtractorContract` | `extractor`, `payload` (sample bytes); optionally `record` | the payload gives non-blank Content; the same payload gives the same Content Hash; section offsets span exactly their text; sections are in order without overlap |
 | `ChunkerContract` | `chunker`, `max_chunk_size`; optionally `record`, `content` | every Chunk carries its Record's key and ordinals 0..n-1; each Chunk's Position lies in one section whose text at those offsets is the Chunk's text, or spans several sections and is their parts joined by `\n`, from `page` to `page_end` (ADR 0009); no empty Chunks; no Chunk over `max_chunk_size`, as `chunk_size(text)` measures it (characters by default; a token chunker's test overrides it to count tokens, and `size_unit` to say so); blank Content gives none |
 | `EmbedderContract` | `embedder`; optionally `tolerance` | vectors have `identity.dimensions`; a batch gives one vector per text, in order; an empty batch gives none |
-| `SinkContract` | `sink`; optionally `dimensions`, `holds_vectors` | replacing a Record twice leaves one copy of its Chunks; replacing with fewer (or no) Chunks removes the rest; other Records are untouched; a write from another embedder is refused (unless `holds_vectors = False`: a Sink with no vectors is bound to no embedder); if `RecordAware`, `replace_record` replaces the same way; if `Inspectable`, `chunks(key)` gives back exactly what was written, filter fields included, and nothing once removed; if `Searchable`, search returns at most `k` hits, best first, keeps only what the filters allow (before taking `k`), and refuses a query from another embedder |
+| `SinkContract` | `sink`; optionally `dimensions`, `holds_vectors` | replacing a Record twice leaves one copy of its Chunks; replacing with fewer (or no) Chunks removes the rest; other Records are untouched; a write from another embedder is refused (unless `holds_vectors = False`: a Sink with no vectors is bound to no embedder); if `RecordAware`, `replace_record` replaces the same way; if `Inspectable`, `chunks(key)` gives back exactly what was written, filter fields included, and nothing once removed; if `Explorable`, a Record's neighbourhood holds it as a node once written and is None before and once removed; if `Searchable`, search returns at most `k` hits, best first, keeps only what the filters allow (before taking `k`), and refuses a query from another embedder |
 | `StateStoreContract` | `state_store` | put then get round-trips, with the Record and its metadata; an unknown Record has no state; a later put wins; the same source id in two Sources stays apart; `keys` lists one Source's Records only; a deleted Record is gone and deleting an unknown one is no error; events come back per run in the order added, with every field and any character; runs are listed oldest first |
 
 A few rules the checks assume:
