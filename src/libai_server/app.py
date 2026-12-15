@@ -10,14 +10,15 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Annotated
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from fastapi.templating import Jinja2Templates
 
 from libai import Pipeline, PipelineEvent
-from libai_server.live import RunInProgress, Runner
+from libai_server.live import RunInProgress, Runner, RunNotStarted
 from libai_server.view import STAGES, RunView
 
 TEMPLATES = Path(__file__).parent / "templates"
@@ -43,9 +44,9 @@ def create_app(pipeline: Pipeline) -> FastAPI:
     async def history(request: Request) -> HTMLResponse:
         """Every Ingestion Run the StateStore kept, newest first, with its Failed Records."""
         reports = list(reversed(await pipeline.runs()))
-        live = {r.run_id for r in reports if r.run_id and runner.live(r.run_id)}
+        live_ids = {r.run_id for r in reports if r.run_id and runner.live(r.run_id)}
         return templates.TemplateResponse(
-            request, "history.html", {"reports": reports, "live": live}
+            request, "history.html", {"reports": reports, "live_ids": live_ids}
         )
 
     @app.post("/runs")
@@ -55,6 +56,8 @@ def create_app(pipeline: Pipeline) -> FastAPI:
             run_id = await runner.start()
         except RunInProgress as exc:
             raise HTTPException(409, str(exc)) from exc
+        except RunNotStarted as exc:  # the server log has the traceback
+            raise HTTPException(500, str(exc)) from exc
         return RedirectResponse(f"/runs/{run_id}", status_code=303)
 
     @app.get("/runs/{run_id}", response_class=HTMLResponse)
@@ -69,11 +72,20 @@ def create_app(pipeline: Pipeline) -> FastAPI:
         return templates.TemplateResponse(request, "run.html", {**context, "stream": stream})
 
     @app.get("/runs/{run_id}/events", response_class=EventSourceResponse)
-    async def run_events(run_id: str, after: int = 0) -> AsyncIterator[ServerSentEvent]:
+    async def run_events(
+        run_id: str,
+        after: int = 0,
+        last_event_id: Annotated[int | None, Header()] = None,
+    ) -> AsyncIterator[ServerSentEvent]:
         """The run's events after the first `after`, as HTML fragments, then `done`.
 
-        A run that is no longer live sends what is left of its kept events.
+        Each is sent with its place in the run as its id, so a browser that
+        reconnects (sending the last id it got) resumes after it rather than
+        receiving again, and appending again, rows it already has. A run that is
+        no longer live sends what is left of its kept events.
         """
+        if last_event_id is not None:
+            after = max(after, last_event_id + 1)
         following = runner.following(run_id)
         known: Sequence[PipelineEvent] = (
             following.events if following is not None else await pipeline.events(run_id)
@@ -82,18 +94,25 @@ def create_app(pipeline: Pipeline) -> FastAPI:
         rest: AsyncIterator[PipelineEvent] = (
             following.follow(after) if following is not None else _iterate(known[after:])
         )
-        async for event in rest:
+        async for place, event in _enumerate_from(after, rest):
             change = view.apply(event)
             fragment = templates.get_template("_update.html").render(
                 view=view,
-                row=change[0] if change else None,
-                new=change[1] if change else False,
+                change=change,
                 live=following is not None and not following.finished,
             )
-            yield ServerSentEvent(raw_data=fragment, event="message")
+            yield ServerSentEvent(raw_data=fragment, event="message", id=str(place))
         yield ServerSentEvent(raw_data="", event="done")
 
     return app
+
+
+async def _enumerate_from[T](start: int, items: AsyncIterator[T]) -> AsyncIterator[tuple[int, T]]:
+    """`enumerate` for an async iterator."""
+    place = start
+    async for item in items:
+        yield place, item
+        place += 1
 
 
 async def _iterate(events: Sequence[PipelineEvent]) -> AsyncIterator[PipelineEvent]:

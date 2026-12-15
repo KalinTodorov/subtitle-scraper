@@ -114,3 +114,17 @@ def row_of(page: str, source_id: str) -> str:
 
 def stream_url(page: str) -> str:
     return page.split('sse-connect="')[1].split('"')[0].replace("&amp;", "&")
+
+
+async def test_a_reconnecting_stream_resumes_after_the_last_event_it_got(tmp_path: Path) -> None:
+    folder, state = folder_with_a_corrupt_file(tmp_path), tmp_path / "state.db"
+    report = await Run(files(folder), state).pipeline.run()
+
+    async with browser(Run(files(folder), state).pipeline) as client:
+        url = f"/runs/{report.run_id}/events?after=1"
+        whole = (await client.get(url)).text
+        ids = [line.removeprefix("id: ") for line in whole.splitlines() if line.startswith("id: ")]
+        resumed = (await client.get(url, headers={"Last-Event-ID": ids[-2]})).text
+
+    assert ids[0] == "1", "each event is sent with its place in the run"
+    assert [line for line in resumed.splitlines() if line.startswith("id: ")] == [f"id: {ids[-1]}"]

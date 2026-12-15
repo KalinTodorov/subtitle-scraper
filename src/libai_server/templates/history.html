@@ -4,7 +4,7 @@
 {% block content %}
 <h1>Ingestion Runs</h1>
 <form method="post" action="/runs">
-  <button{% if live %} disabled{% endif %}>Start an Ingestion Run</button>
+  <button{% if live_ids %} disabled{% endif %}>Start an Ingestion Run</button>
 </form>
 {% if not reports %}
 <p>No Ingestion Run was kept yet.</p>
@@ -17,7 +17,7 @@
       <td><a href="/runs/{{ report.run_id }}"><code>{{ report.run_id }}</code></a>
         {% if report.retry_of %}<br>retry of <a href="/runs/{{ report.retry_of }}"><code>{{ report.retry_of }}</code></a>{% endif %}</td>
       <td>{{ report.started_at.strftime("%Y-%m-%d %H:%M:%S") if report.started_at else "" }}</td>
-      <td>{{ run_status(report, report.run_id in live) }}</td>
+      <td>{{ run_status(report, report.run_id in live_ids) }}</td>
       <td>{{ counts(report) }}
         {% if report.failed %}
         <ul class="failures">

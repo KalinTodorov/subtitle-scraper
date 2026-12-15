@@ -195,7 +195,8 @@ uv run pytest           # all tests: Postgres and Neo4j ones need Docker, `model
 uv run pytest -m "not postgres and not neo4j and not model"   # the unit tests only
 uv run mypy             # strict type checking
 uv run ruff check       # lint
-uv run lint-imports     # architecture contract: core imports nothing else from libai
+uv run lint-imports     # architecture contracts: core imports nothing else from libai,
+                        # and the server uses only the public API
 uv run pre-commit install
 ```
 

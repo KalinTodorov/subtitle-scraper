@@ -2,7 +2,7 @@
 {% if live %}<span class="status running">running</span>
 {%- elif report.aborted %}<span class="status stopped">stopped: {{ report.aborted }}</span>
 {%- elif report.finished %}<span class="status finished">finished</span>
-{%- else %}<span class="status unfinished">unfinished (its process ended mid-run)</span>
+{%- else %}<span class="status unfinished">not finished (going on in another process, or its process ended mid-run)</span>
 {%- endif %}
 {%- endmacro %}
 

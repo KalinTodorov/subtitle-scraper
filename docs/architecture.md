@@ -81,6 +81,7 @@ the run's id and when it happened:
 | Event | When |
 |---|---|
 | `RunStarted` | first, once per run; `retry_of` names the run a retry retries |
+| `StageStarted` | a Record entering a `stage` (loading, extraction, chunking, embedding, the Sinks), before its outcome; for the live Run view |
 | `RecordSkipped` | step 1 (`reason: fingerprint`) or step 2 (`reason: same_content`) |
 | `ChunksIndexed` | step 3 finished: every Sink holds the Record's new Chunks |
 | `RecordRemoved` | step 4 finished for one Record |
@@ -186,11 +187,14 @@ libai/
   config.py     composition root: YAML → wired Pipeline          ← the only module naming concrete classes
   cli.py        `libai ingest` / `retry` / `runs` / `search`   ← uses the public API
   testing/      contract test suites, one per Protocol           ← depends on core (and pytest)
+libai_server/   web UI: run history, a live Run view over SSE     ← uses only what `libai` exports (ADR 0005)
 ```
 
 **The dependency rule:** dependencies point inward, towards `core`. `core` imports nothing
-else from `libai`. An import-linter contract in `pyproject.toml` enforces this
-(`uv run lint-imports`), so the rule fails the build instead of relying on review.
+else from `libai`. `libai_server` sits outside the library: it imports only the `libai`
+package itself (its public API), and `libai` never imports it. Import-linter contracts in
+`pyproject.toml` enforce these rules (`uv run lint-imports`), so they fail the build
+instead of relying on review.
 
 Why it matters: `core` is the vocabulary every component shares. If it imported a concrete
 component, every component would transitively depend on every other one, and swapping an

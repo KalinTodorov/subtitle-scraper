@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Iterable
 from dataclasses import dataclass
+from enum import StrEnum
+from typing import NamedTuple
 
 from libai import (
     ChunksIndexed,
@@ -23,14 +25,31 @@ from libai import (
 STAGES: tuple[Stage, ...] = tuple(Stage)
 
 
+class Outcome(StrEnum):
+    """How a Record's part in the run ended, if it has. Also the row's CSS class."""
+
+    IN_PROGRESS = "in_progress"
+    INDEXED = "indexed"
+    SKIPPED = "skipped"
+    REMOVED = "removed"
+    FAILED = "failed"
+
+
+class StageState(StrEnum):
+    """How far a Record got with one stage. Also the stage's CSS class."""
+
+    DONE = "done"
+    CURRENT = "current"
+    TODO = "todo"
+
+
 @dataclass
 class RecordRow:
     """One Record of a run: the stage it last entered and how it ended, if it has."""
 
     key: RecordKey
     stage: Stage | None = None
-    #: in_progress, indexed, skipped, removed or failed: also the row's CSS class.
-    outcome: str = "in_progress"
+    outcome: Outcome = Outcome.IN_PROGRESS
     label: str = ""
 
     @property
@@ -38,14 +57,21 @@ class RecordRow:
         """An HTML id for the row, stable for the Record whatever its key holds."""
         return "r-" + hashlib.sha1(str(self.key).encode()).hexdigest()[:12]
 
-    def stage_state(self, stage: Stage) -> str:
-        """How far the Record got with `stage`: done, current or todo."""
+    def stage_state(self, stage: Stage) -> StageState:
+        """How far the Record got with `stage`."""
         if self.stage is None:
-            return "todo"
+            return StageState.TODO
         here, there = STAGES.index(self.stage), STAGES.index(stage)
-        if there < here or (there == here and self.outcome == "indexed"):
-            return "done"
-        return "current" if there == here else "todo"
+        if there < here or (there == here and self.outcome is Outcome.INDEXED):
+            return StageState.DONE
+        return StageState.CURRENT if there == here else StageState.TODO
+
+
+class Change(NamedTuple):
+    """The row an event changed, and whether the event is the first about its Record."""
+
+    row: RecordRow
+    new: bool
 
 
 class RunView:
@@ -62,11 +88,8 @@ class RunView:
             view.apply(event)
         return view
 
-    def apply(self, event: PipelineEvent) -> tuple[RecordRow, bool] | None:
-        """Take one event into account.
-
-        Return the row it changed, and whether that row is new, if it is about a Record.
-        """
+    def apply(self, event: PipelineEvent) -> Change | None:
+        """Take one event into account; say which row it changed, if it is about a Record."""
         self.report.apply(event)
         key = getattr(event, "key", None)
         if not isinstance(key, RecordKey):
@@ -77,16 +100,16 @@ class RunView:
             case StageStarted():
                 row.stage, row.label = event.stage, f"at {event.stage}"
             case RecordSkipped(reason=SkipReason.FINGERPRINT):
-                row.outcome, row.label = "skipped", "skipped (unchanged)"
+                row.outcome, row.label = Outcome.SKIPPED, "skipped (unchanged)"
             case RecordSkipped(reason=SkipReason.SAME_CONTENT):
-                row.outcome, row.label = "skipped", "skipped (same content)"
+                row.outcome, row.label = Outcome.SKIPPED, "skipped (same content)"
             case ChunksIndexed():
-                row.outcome, row.label = "indexed", f"indexed ({event.chunks} chunks)"
+                row.outcome, row.label = Outcome.INDEXED, f"indexed ({event.chunks} chunks)"
             case RecordRemoved():
-                row.outcome, row.label = "removed", "removed (gone from its Source)"
+                row.outcome, row.label = Outcome.REMOVED, "removed (gone from its Source)"
             case RecordFailed():
                 row.stage = event.stage
                 doing = " while removing it" if event.removing else ""
-                row.outcome = "failed"
+                row.outcome = Outcome.FAILED
                 row.label = f"failed at {event.stage}{doing}: {event.reason}"
-        return row, new
+        return Change(row, new)

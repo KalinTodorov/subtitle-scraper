@@ -1,6 +1,6 @@
 {% from "_macros.html" import record_row, summary %}
-{%- if row is not none -%}
-{%- if new %}<div hx-swap-oob="beforeend:#records">{{ record_row(row) }}</div>
-{%- else %}{{ record_row(row, oob=True) }}{% endif -%}
+{%- if change is not none -%}
+{%- if change.new %}<div hx-swap-oob="beforeend:#records">{{ record_row(change.row) }}</div>
+{%- else %}{{ record_row(change.row, oob=True) }}{% endif -%}
 {%- endif %}
 {{ summary(view, live, oob=True) }}

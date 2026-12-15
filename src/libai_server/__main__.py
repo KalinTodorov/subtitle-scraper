@@ -28,7 +28,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     from libai_server.app import create_app
 
-    uvicorn.run(create_app(pipeline), host=args.host, port=args.port)
+    # An open Run view streams until its run ends; past this many seconds, shutting down
+    # stops waiting for it, so the run is cancelled and kept as aborted (ADR 0007).
+    uvicorn.run(create_app(pipeline), host=args.host, port=args.port, timeout_graceful_shutdown=5)
     return 0
 
 

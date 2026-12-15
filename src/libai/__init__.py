@@ -6,7 +6,6 @@ events a run sends its observers.
 
 from libai.config import ConfigError, build_pipeline, load_config
 from libai.core import (
-    EVENT_ADAPTER,
     ChunksIndexed,
     Observer,
     PipelineEvent,
@@ -18,14 +17,12 @@ from libai.core import (
     RunStarted,
     SkipReason,
     Stage,
-    StageError,
     StageStarted,
 )
 from libai.pipeline import Pipeline
 from libai.report import RunReport
 
 __all__ = [
-    "EVENT_ADAPTER",
     "ChunksIndexed",
     "ConfigError",
     "Observer",
@@ -40,7 +37,6 @@ __all__ = [
     "RunStarted",
     "SkipReason",
     "Stage",
-    "StageError",
     "StageStarted",
     "build_pipeline",
     "load_config",

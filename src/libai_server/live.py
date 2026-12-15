@@ -47,7 +47,7 @@ class LiveRun:
         async with self._changed:
             await self._changed.wait_for(lambda: bool(self.events) or self.finished)
         if self.run_id is None:
-            raise RuntimeError("The Ingestion Run ended before it started")
+            raise RunNotStarted("The Ingestion Run ended before it started")
         return self.run_id
 
     async def follow(self, after: int = 0) -> AsyncIterator[PipelineEvent]:
@@ -66,6 +66,10 @@ class LiveRun:
     def _beyond(self, seen: int) -> Callable[[], bool]:
         """Whether there are events past the first `seen`, or none will come."""
         return lambda: len(self.events) > seen or self.finished
+
+
+class RunNotStarted(Exception):
+    """A run ended before its first event: a component failed to open, say."""
 
 
 class RunInProgress(Exception):
