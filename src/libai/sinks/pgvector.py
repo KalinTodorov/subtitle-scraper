@@ -110,6 +110,13 @@ ORDER BY embedding <=> %(query)s::vector
 LIMIT %(k)s
 """
 
+_CHUNKS_OF = """
+SELECT source, source_id, ordinal, text, position, country, language, document_type, date
+FROM {table}
+WHERE source = %s AND source_id = %s
+ORDER BY ordinal
+"""
+
 
 class PgVectorSinkConfig(ComponentConfig):
     #: A libpq connection string, e.g. `postgresql://user:password@localhost:5432/libai`.
@@ -165,6 +172,11 @@ class PgVectorSink(BaseComponent[PgVectorSinkConfig]):
                 self._search, vector, k, filters or SearchFilters(), embedder
             )
 
+    async def chunks(self, key: RecordKey) -> Sequence[Chunk]:
+        """The Chunks held for `key`, in ordinal order (`Inspectable`)."""
+        async with self._lock:
+            return await asyncio.to_thread(self._chunks, key)
+
     # -- the work, in a worker thread -------------------------------------------
 
     def _open(self) -> None:
@@ -194,6 +206,13 @@ class PgVectorSink(BaseComponent[PgVectorSinkConfig]):
                     cursor.executemany(
                         sql.SQL(_INSERT).format(table=self._table), [_row(c) for c in chunks]
                     )
+
+    def _chunks(self, key: RecordKey) -> list[Chunk]:
+        if self._current_binding() is None:
+            return []  # no table yet, so nothing held
+        query = sql.SQL(_CHUNKS_OF).format(table=self._table)
+        rows = self._db.execute(query, (key.source, key.source_id)).fetchall()
+        return [_chunk(row) for row in rows]
 
     def _search(
         self,
@@ -292,8 +311,13 @@ def _row(item: EmbeddedChunk) -> tuple[Any, ...]:
 
 
 def _hit(row: tuple[Any, ...]) -> SearchHit:
-    source, source_id, ordinal, text, position, country, language, document_type, day, score = row
-    chunk = Chunk(
+    *columns, score = row
+    return SearchHit(chunk=_chunk(tuple(columns)), score=float(score))
+
+
+def _chunk(row: tuple[Any, ...]) -> Chunk:
+    source, source_id, ordinal, text, position, country, language, document_type, day = row
+    return Chunk(
         key=RecordKey(source=source, source_id=source_id),
         ordinal=ordinal,
         text=text,
@@ -302,7 +326,6 @@ def _hit(row: tuple[Any, ...]) -> SearchHit:
             country=country, language=language, document_type=document_type, date=day
         ),
     )
-    return SearchHit(chunk=chunk, score=float(score))
 
 
 def _vector(vector: Sequence[float]) -> str:

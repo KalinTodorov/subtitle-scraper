@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% set state = inspection.state %}
+{% set record = inspection.record %}
+{% block title %}{{ inspection.key }} · LibAI{% endblock %}
+{% block content %}
+<h1>Record <code>{{ inspection.key }}</code></h1>
+
+<h2>State</h2>
+<table>
+  <tr><th>Status</th><td>{{ state.status }}</td></tr>
+  <tr><th>Fingerprint</th><td><code>{{ state.fingerprint or "none" }}</code></td></tr>
+  <tr><th>Content Hash</th><td><code>{{ state.content_hash }}</code></td></tr>
+</table>
+
+<h2>Metadata</h2>
+{% if record is none %}
+<p class="notice">The StateStore kept this Record before it kept Records themselves: its metadata
+is shown once an Ingestion Run fetches it again.</p>
+{% else %}
+<table>
+  <tr><th>MIME type</th><td>{{ record.mime_type }}</td></tr>
+  <tr><th>Content reference</th><td><code>{{ record.content_ref }}</code></td></tr>
+  <tr><th>Fetched</th><td>{{ record.provenance.fetched_at.strftime("%Y-%m-%d %H:%M:%S") }} by {{ record.provenance.fetched_by }}</td></tr>
+  {% for name, value in record.metadata.items() %}
+  <tr><th>{{ name }}</th><td>{% if value is mapping or (value is iterable and value is not string) %}<code>{{ value | tojson }}</code>{% else %}{{ value }}{% endif %}</td></tr>
+  {% endfor %}
+</table>
+{% endif %}
+
+<h2>Sinks</h2>
+<table>
+  <thead><tr><th>Sink</th><th>Holds</th></tr></thead>
+  <tbody>
+  {% for holding in inspection.sinks %}
+    <tr><td>{{ holding.sink }}</td>
+      <td>{% if holding.chunks is none %}cannot tell: this Sink cannot list what it holds
+        {%- else %}{{ holding.chunks | length }} Chunk{{ "" if holding.chunks | length == 1 else "s" }}
+          {%- if inspection.content is not none %}{% if holding.chunks == inspection.chunks %}, the same as the Content is cut today{% else %}, not the same as the Content is cut today{% endif %}{% endif %}
+        {%- endif %}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+<h2>Content</h2>
+{% if inspection.problem %}
+<p class="problem">No Content: {{ inspection.problem }}</p>
+{% else %}
+<p>Loaded from its Source, extracted and cut as an Ingestion Run would today.
+{% if inspection.content_changed %}<span class="notice">It has changed since it was ingested: the next run replaces its Chunks.</span>
+{% else %}It is the Content the Sinks were written with.{% endif %}
+<span class="cut opens">⟦n</span> marks where Chunk n starts, <span class="cut ends">n⟧</span> where it ends.</p>
+{% for part in sections %}
+<div class="section">
+  <div class="where">Section {{ loop.index0 }}: {{ part.section.position }}</div>
+  <pre>{% for piece in part.pieces %}{% if piece is string %}{{ piece }}{% elif piece.opens %}<a class="cut opens" href="#chunk-{{ piece.ordinal }}">⟦{{ piece.ordinal }}</a>{% else %}<a class="cut ends" href="#chunk-{{ piece.ordinal }}">{{ piece.ordinal }}⟧</a>{% endif %}{% endfor %}</pre>
+</div>
+{% endfor %}
+
+<h2>Chunks ({{ inspection.chunks | length }})</h2>
+<table>
+  <thead><tr><th>#</th><th>Position</th><th>Text</th></tr></thead>
+  <tbody>
+  {% for chunk in inspection.chunks %}
+    <tr id="chunk-{{ chunk.ordinal }}"><td>{{ chunk.ordinal }}</td><td>{{ chunk.position }}</td><td class="chunk-text">{{ chunk.text }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% endblock %}

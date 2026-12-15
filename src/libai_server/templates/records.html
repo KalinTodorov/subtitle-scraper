@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Records · LibAI{% endblock %}
+{% block content %}
+<h1>Records</h1>
+<p>Every Record the StateStore knows. A Record that has never been ingested (one that failed
+on its first run, say) has no state, so it is not here.</p>
+{% if not by_source %}
+<p>No Record was kept yet.</p>
+{% endif %}
+{% for source, keys in by_source.items() %}
+<h2>{{ source }} <small>({{ keys | length }})</small></h2>
+<ul>
+  {% for key in keys %}<li><a class="key" href="{{ record_url(key) }}">{{ key.source_id }}</a></li>
+  {% endfor %}
+</ul>
+{% endfor %}
+{% endblock %}

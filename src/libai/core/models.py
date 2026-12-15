@@ -230,9 +230,59 @@ class RecordStatus(StrEnum):
 
 
 class RecordState(Frozen):
-    """What the StateStore remembers about one Record (ADR 0004)."""
+    """What the StateStore remembers about one Record (ADR 0004).
+
+    `record` is the Record as it was last fetched, metadata and all, so it can be
+    inspected without asking its Source (ADR 0013). State kept before the
+    StateStore kept Records has none until the Record is fetched again. Read
+    back, its metadata is plain JSON: a model or date put there comes back as a
+    dict or a string.
+    """
 
     key: RecordKey
     fingerprint: str | None
     content_hash: str
     status: RecordStatus
+    record: Record | None = None
+
+
+class SinkHolding(Frozen):
+    """What one Sink holds for a Record, as far as it can tell."""
+
+    #: The Sink's class name; Sinks have no names of their own.
+    sink: str
+    #: The Chunks it holds, in ordinal order; None if the Sink cannot list them.
+    chunks: tuple[Chunk, ...] | None
+
+
+class RecordInspection(Frozen):
+    """One Record as the Pipeline sees it now (ADR 0013).
+
+    `state` is what the StateStore remembers. `content` and `chunks` are worked
+    out again, by loading the payload and extracting and chunking it with the
+    configured components, so they show what an Ingestion Run would make of the
+    Record today; `content_changed` says whether that still matches the Content
+    Hash the Sinks were written with. `problem` says why there is no Content,
+    if there is none. `sinks` is what each Sink says it holds.
+    """
+
+    state: RecordState
+    content: Content | None = None
+    chunks: tuple[Chunk, ...] = ()
+    problem: str | None = None
+    sinks: tuple[SinkHolding, ...] = ()
+
+    @property
+    def key(self) -> RecordKey:
+        return self.state.key
+
+    @property
+    def record(self) -> Record | None:
+        return self.state.record
+
+    @property
+    def content_changed(self) -> bool | None:
+        """Whether the Content today differs from what was ingested; None without Content."""
+        if self.content is None:
+            return None
+        return self.content.content_hash() != self.state.content_hash

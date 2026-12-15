@@ -19,6 +19,14 @@ the same version with `uv version X.Y.Z`, commit, then tag `vX.Y.Z` and push the
   from `libai` itself.
 - `libai_server` (the `server` extra, `libai-server -c libai.yaml`): run history with each
   run's Failed Records, and a Run view that follows a run started from it live over SSE.
+- The StateStore keeps each Record (`RecordState.record`), metadata and all. The SQLite and
+  Postgres stores add the column to an existing table when they open (ADR 0013).
+- `Pipeline.record_keys()` and `Pipeline.inspect(key)`: a Record's state, its Content and
+  Chunks worked out again from its Source, whether that Content changed since it was
+  ingested, and what each Sink holds for it.
+- An optional `Inspectable` Sink Protocol (`chunks(key)`), implemented by the memory,
+  pgvector and Neo4j Sinks and checked by `SinkContract`.
+- The Record inspector in `libai_server`: `/records` and one page per Record.
 
 ## [0.1.0] - 2026-12-15
 

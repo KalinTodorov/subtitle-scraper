@@ -1,4 +1,4 @@
-"""The FastAPI app: run history, the Run view, and its live updates over SSE.
+"""The FastAPI app: run history, the Run view with live updates over SSE, the Record inspector.
 
 Pages are rendered on the server; HTMX's SSE extension applies the fragments
 the stream sends, each one the row of the Record an event was about plus the
@@ -17,7 +17,8 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from fastapi.templating import Jinja2Templates
 
-from libai import Pipeline, PipelineEvent
+from libai import Pipeline, PipelineEvent, RecordKey
+from libai_server.inspector import cut, record_url
 from libai_server.live import RunInProgress, Runner, RunNotStarted
 from libai_server.view import STAGES, RunView
 
@@ -39,6 +40,7 @@ def create_app(pipeline: Pipeline) -> FastAPI:
     app = FastAPI(title="LibAI", lifespan=lifespan)
     templates = Jinja2Templates(directory=TEMPLATES)
     templates.env.globals["stages"] = STAGES
+    templates.env.globals["record_url"] = record_url
 
     @app.get("/", response_class=HTMLResponse)
     async def history(request: Request) -> HTMLResponse:
@@ -103,6 +105,28 @@ def create_app(pipeline: Pipeline) -> FastAPI:
             )
             yield ServerSentEvent(raw_data=fragment, event="message", id=str(place))
         yield ServerSentEvent(raw_data="", event="done")
+
+    @app.get("/records", response_class=HTMLResponse)
+    async def records(request: Request) -> HTMLResponse:
+        """Every Record the StateStore knows, by Source, each linked to the inspector."""
+        by_source: dict[str, list[RecordKey]] = {}
+        for key in await pipeline.record_keys():
+            by_source.setdefault(key.source, []).append(key)
+        return templates.TemplateResponse(request, "records.html", {"by_source": by_source})
+
+    @app.get("/records/{source}/{source_id:path}", response_class=HTMLResponse)
+    async def record(request: Request, source: str, source_id: str) -> HTMLResponse:
+        """One Record: its metadata, its Content cut into Chunks, and which Sinks hold it.
+
+        The Content is worked out again from the Record's Source, so this may
+        download its payload (ADR 0013).
+        """
+        inspection = await pipeline.inspect(RecordKey(source=source, source_id=source_id))
+        if inspection is None:
+            raise HTTPException(404, f"No Record {source}:{source_id} in the StateStore")
+        sections = cut(inspection.content, inspection.chunks) if inspection.content else []
+        context = {"inspection": inspection, "sections": sections}
+        return templates.TemplateResponse(request, "record.html", context)
 
     return app
 

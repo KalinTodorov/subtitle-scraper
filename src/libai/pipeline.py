@@ -33,11 +33,13 @@ from libai.core import (
     EmbeddingError,
     Extractor,
     FilterFields,
+    Inspectable,
     Observer,
     PipelineEvent,
     Record,
     RecordAware,
     RecordFailed,
+    RecordInspection,
     RecordKey,
     RecordRemoved,
     RecordSkipped,
@@ -49,6 +51,7 @@ from libai.core import (
     SearchFilters,
     SearchHit,
     Sink,
+    SinkHolding,
     SkipReason,
     Stage,
     StageError,
@@ -296,6 +299,8 @@ class Pipeline:
             and known.fingerprint == record.fingerprint
         )
         if fingerprint_unchanged:
+            if known is not None and known.record is None:  # state kept before Records were
+                await self.state.put(known.model_copy(update={"record": record}))
             await run.emit(
                 RecordSkipped(run_id=run.run_id, key=record.key, reason=SkipReason.FINGERPRINT)
             )
@@ -311,7 +316,9 @@ class Pipeline:
         )
         content_hash = content.content_hash()
         if known is not None and known.content_hash == content_hash:
-            await self.state.put(known.model_copy(update={"fingerprint": record.fingerprint}))
+            await self.state.put(
+                known.model_copy(update={"fingerprint": record.fingerprint, "record": record})
+            )
             await run.emit(
                 RecordSkipped(run_id=run.run_id, key=record.key, reason=SkipReason.SAME_CONTENT)
             )
@@ -335,6 +342,7 @@ class Pipeline:
             fingerprint=record.fingerprint,
             content_hash=content_hash,
             status=RecordStatus.PENDING,
+            record=record,
         )
         # Pending before any Sink is written: if one fails, the next run neither
         # trusts the old Content Hash nor loses track of a Record to remove.
@@ -378,6 +386,55 @@ class Pipeline:
                 for run_id in await self.state.runs()
             ]
 
+    # -- inspection --------------------------------------------------------
+
+    async def record_keys(self) -> Sequence[RecordKey]:
+        """Every Record the StateStore knows, of every configured Source, sorted."""
+        async with self._opened():
+            keys = [key for c in self.connectors for key in await self.state.keys(c.source)]
+        return sorted(keys, key=lambda key: (key.source, key.source_id))
+
+    async def inspect(self, key: RecordKey) -> RecordInspection | None:
+        """The Record `key` as the Pipeline sees it now; None if the StateStore does not know it.
+
+        Its Content and Chunks are worked out again, through the Record's
+        Connector and the configured Extractor and Chunker, exactly as a run
+        would, but nothing is embedded or written (ADR 0013). If that cannot be
+        done (the Record was kept before the StateStore kept Records, its
+        Source is not configured, a stage fails), `problem` says why and the
+        rest is still there. Each Sink that is `Inspectable` says which Chunks
+        it holds.
+        """
+        async with self._opened():
+            state = await self.state.get(key)
+            if state is None:
+                return None
+            sinks = tuple([await _holding(sink, key) for sink in self.sinks])
+            try:
+                content, chunks = await self._derive(state)
+            except _CannotDerive as reason:
+                return RecordInspection(state=state, problem=str(reason), sinks=sinks)
+            return RecordInspection(state=state, content=content, chunks=chunks, sinks=sinks)
+
+    async def _derive(self, state: RecordState) -> tuple[Content, tuple[Chunk, ...]]:
+        """Load, extract and chunk the Record `state` keeps, as a run would."""
+        record = state.record
+        if record is None:
+            raise _CannotDerive(
+                "The StateStore kept this Record before it kept Records themselves;"
+                " the next Ingestion Run that fetches it keeps it."
+            )
+        connector = next((c for c in self.connectors if c.source == record.key.source), None)
+        if connector is None:
+            raise _CannotDerive(f"No Connector for the Source {record.key.source!r}")
+        try:
+            payload = await _in_stage(Stage.CONNECTOR, connector.load(record))
+            content = await _in_stage(Stage.EXTRACTION, self.extractor.extract(record, payload))
+            chunks = await _in_stage(Stage.CHUNKING, _chunk(self.chunker, record, content))
+        except StageError as error:
+            raise _CannotDerive(_describe(error)) from error
+        return content, tuple(chunks)
+
     # -- retrieval ---------------------------------------------------------
 
     async def events(self, run_id: str) -> Sequence[PipelineEvent]:
@@ -419,6 +476,10 @@ class Pipeline:
     def events_sync(self, run_id: str) -> Sequence[PipelineEvent]:
         """`events()` for callers without an event loop."""
         return asyncio.run(self.events(run_id))
+
+    def inspect_sync(self, key: RecordKey) -> RecordInspection | None:
+        """`inspect()` for callers without an event loop."""
+        return asyncio.run(self.inspect(key))
 
     def search_sync(
         self, query: str, k: int = 5, filters: SearchFilters | None = None
@@ -501,6 +562,16 @@ class _EventLog:
 
     async def notify(self, event: PipelineEvent) -> None:
         await self.state.add_event(event)
+
+
+class _CannotDerive(Exception):
+    """Why an inspected Record's Content could not be worked out again."""
+
+
+async def _holding(sink: Sink, key: RecordKey) -> SinkHolding:
+    """What `sink` says it holds for `key`, if it can say."""
+    chunks = tuple(await sink.chunks(key)) if isinstance(sink, Inspectable) else None
+    return SinkHolding(sink=type(sink).__name__, chunks=chunks)
 
 
 async def _in_stage[T](stage: Stage, step: Awaitable[T]) -> T:

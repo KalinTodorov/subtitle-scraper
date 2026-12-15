@@ -20,6 +20,7 @@ from pydantic import BaseModel
 
 from libai.core import (
     BaseComponent,
+    Chunk,
     ComponentConfig,
     EmbeddedChunk,
     EmbedderIdentity,
@@ -68,6 +69,10 @@ class MemorySink(BaseComponent[MemorySinkConfig]):
         else:
             self._snapshot.records.pop(str(key), None)  # a removed Record leaves nothing behind
         self._dirty = True
+
+    async def chunks(self, key: RecordKey) -> Sequence[Chunk]:
+        """The Chunks held for `key`, in the order written (ordinal order)."""
+        return [item.chunk for item in self._snapshot.records.get(str(key), [])]
 
     async def search(
         self,

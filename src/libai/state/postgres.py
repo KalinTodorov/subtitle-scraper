@@ -27,6 +27,7 @@ from libai.core import (
     BaseComponent,
     ComponentConfig,
     PipelineEvent,
+    Record,
     RecordKey,
     RecordState,
     RecordStatus,
@@ -51,6 +52,8 @@ CREATE TABLE IF NOT EXISTS {record_state} (
     status       text NOT NULL,
     PRIMARY KEY (source, source_id)
 );
+-- The Record as JSON (ADR 0013); json, not jsonb, for the same reason as events.
+ALTER TABLE {record_state} ADD COLUMN IF NOT EXISTS record json;
 CREATE TABLE IF NOT EXISTS {run_event} (
     seq    bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,  -- the order events were added in
     run_id text NOT NULL,
@@ -61,16 +64,17 @@ CREATE INDEX IF NOT EXISTS {run_event_by_run} ON {run_event} (run_id, seq);
 """
 
 _UPSERT = """
-INSERT INTO {record_state} (source, source_id, fingerprint, content_hash, status)
-VALUES (%s, %s, %s, %s, %s)
+INSERT INTO {record_state} (source, source_id, fingerprint, content_hash, status, record)
+VALUES (%s, %s, %s, %s, %s, %s::json)
 ON CONFLICT (source, source_id) DO UPDATE SET
     fingerprint  = excluded.fingerprint,
     content_hash = excluded.content_hash,
-    status       = excluded.status
+    status       = excluded.status,
+    record       = excluded.record
 """
 
 _SELECT = """
-SELECT fingerprint, content_hash, status FROM {record_state}
+SELECT fingerprint, content_hash, status, record::text FROM {record_state}
 WHERE source = %s AND source_id = %s
 """
 
@@ -144,12 +148,13 @@ class PostgresStateStore(BaseComponent[PostgresStateStoreConfig]):
         )
         if row is None:
             return None
-        fingerprint, content_hash, status = row
+        fingerprint, content_hash, status, record = row
         return RecordState(
             key=key,
             fingerprint=fingerprint,
             content_hash=content_hash,
             status=RecordStatus(status),
+            record=None if record is None else Record.model_validate_json(record),
         )
 
     async def put(self, state: RecordState) -> None:
@@ -159,6 +164,7 @@ class PostgresStateStore(BaseComponent[PostgresStateStoreConfig]):
             state.fingerprint,
             state.content_hash,
             state.status.value,
+            None if state.record is None else state.record.model_dump_json(),
         )
         await self._run(lambda db: db.execute(self._sql(_UPSERT), values))
 

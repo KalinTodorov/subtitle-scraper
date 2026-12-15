@@ -20,7 +20,7 @@
 
 {% macro record_row(row, oob=False) -%}
 <div class="record {{ row.outcome }}" id="{{ row.dom_id }}"{% if oob %} hx-swap-oob="true"{% endif %}>
-  <span class="key">{{ row.key }}</span>
+  <a class="key" href="{{ record_url(row.key) }}">{{ row.key }}</a>
   <span class="stages">
     {%- for stage in stages %}<span class="stage {{ row.stage_state(stage) }}">{{ stage }}</span>{% endfor -%}
   </span>

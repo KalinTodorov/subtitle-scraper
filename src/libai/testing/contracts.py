@@ -40,6 +40,7 @@ from libai.core import (
     EmbedderMismatchError,
     Extractor,
     FilterFields,
+    Inspectable,
     PipelineEvent,
     Position,
     Provenance,
@@ -614,6 +615,28 @@ class SinkContract:
 
         run(check())
 
+    # -- Inspectable Sinks only --------------------------------------------
+
+    def test_an_inspectable_sink_lists_what_it_holds_for_a_record(
+        self, sink: Sink, dimensions: int
+    ) -> None:
+        async def check() -> None:
+            async with opened(sink) as s:
+                if not isinstance(s, Inspectable):
+                    pytest.skip(f"{type(s).__name__} is not Inspectable")
+                key, other = make_record("one").key, make_record("two").key
+                filters = FilterFields(country="Kenya", language="English", date=date(2020, 1, 2))
+                written = _embedded(key, 3, dimensions, filters=filters)
+                await s.replace(key, written)
+                await s.replace(other, _embedded(other, 1, dimensions))
+                assert list(await s.chunks(key)) == [c.chunk for c in written]
+                await s.replace(key, [])
+                assert list(await s.chunks(key)) == []
+                assert len(await s.chunks(other)) == 1
+                assert list(await s.chunks(make_record("never").key)) == []
+
+        run(check())
+
     # -- Searchable Sinks only ---------------------------------------------
 
     def test_searching_with_another_embedder_is_refused(self, sink: Sink, dimensions: int) -> None:
@@ -733,6 +756,28 @@ class StateStoreContract:
                 state = _state(make_record().key)
                 await store.put(state)
                 assert await store.get(state.key) == state
+
+        run(check())
+
+    def test_the_record_is_kept_with_its_state(self, state_store: StateStore) -> None:
+        async def check() -> None:
+            async with opened(state_store) as store:
+                record = Record.model_validate(
+                    {
+                        **make_record().model_dump(),
+                        "fingerprint": "fp-1",
+                        "metadata": {
+                            "title": "Rice yields ünïcode",
+                            "pages": 3,
+                            "tags": ["a", "b"],
+                        },
+                    }
+                )
+                state = RecordState.model_validate(
+                    {**_state(record.key).model_dump(), "record": record}
+                )
+                await store.put(state)
+                assert await store.get(record.key) == state
 
         run(check())
 

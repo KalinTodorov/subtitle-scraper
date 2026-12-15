@@ -131,6 +131,15 @@ class Searchable(Protocol):
         ...
 
 
+@runtime_checkable
+class Inspectable(Protocol):
+    """A Sink that can list what it holds for one Record, for the Record inspector."""
+
+    async def chunks(self, key: RecordKey) -> Sequence[Chunk]:
+        """Every Chunk held for this Record, in ordinal order; none if it holds none."""
+        ...
+
+
 class MentionFinder(Protocol):
     """Finds the Indicators a piece of text mentions (ADR 0012).
 

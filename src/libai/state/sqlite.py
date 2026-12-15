@@ -18,6 +18,7 @@ from libai.core import (
     BaseComponent,
     ComponentConfig,
     PipelineEvent,
+    Record,
     RecordKey,
     RecordState,
     RecordStatus,
@@ -30,6 +31,7 @@ CREATE TABLE IF NOT EXISTS record_state (
     fingerprint  TEXT,
     content_hash TEXT NOT NULL,
     status       TEXT NOT NULL,
+    record       TEXT,  -- the Record as JSON (ADR 0013)
     PRIMARY KEY (source, source_id)
 );
 CREATE TABLE IF NOT EXISTS run_event (
@@ -41,13 +43,17 @@ CREATE INDEX IF NOT EXISTS run_event_by_run ON run_event (run_id, seq);
 """
 
 _UPSERT = """
-INSERT INTO record_state (source, source_id, fingerprint, content_hash, status)
-VALUES (?, ?, ?, ?, ?)
+INSERT INTO record_state (source, source_id, fingerprint, content_hash, status, record)
+VALUES (?, ?, ?, ?, ?, ?)
 ON CONFLICT (source, source_id) DO UPDATE SET
     fingerprint  = excluded.fingerprint,
     content_hash = excluded.content_hash,
-    status       = excluded.status
+    status       = excluded.status,
+    record       = excluded.record
 """
+
+#: A database made before the StateStore kept Records gets the column (ADR 0013).
+_ADD_RECORD_COLUMN = "ALTER TABLE record_state ADD COLUMN record TEXT"
 
 _KEYS = "SELECT source_id FROM record_state WHERE source = ?"
 
@@ -60,7 +66,7 @@ _RUNS = "SELECT run_id FROM run_event GROUP BY run_id ORDER BY MIN(seq)"
 _EVENTS = "SELECT event FROM run_event WHERE run_id = ? ORDER BY seq"
 
 _SELECT = """
-SELECT fingerprint, content_hash, status FROM record_state
+SELECT fingerprint, content_hash, status, record FROM record_state
 WHERE source = ? AND source_id = ?
 """
 
@@ -86,6 +92,9 @@ class SqliteStateStore(BaseComponent[SqliteStateStoreConfig]):
         )
         try:
             connection.executescript(_SCHEMA)
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(record_state)")}
+            if "record" not in columns:
+                connection.execute(_ADD_RECORD_COLUMN)
         except BaseException:
             connection.close()
             raise
@@ -105,12 +114,13 @@ class SqliteStateStore(BaseComponent[SqliteStateStoreConfig]):
             )
         if row is None:
             return None
-        fingerprint, content_hash, status = row
+        fingerprint, content_hash, status, record = row
         return RecordState(
             key=key,
             fingerprint=fingerprint,
             content_hash=content_hash,
             status=RecordStatus(status),
+            record=None if record is None else Record.model_validate_json(record),
         )
 
     async def put(self, state: RecordState) -> None:
@@ -121,6 +131,7 @@ class SqliteStateStore(BaseComponent[SqliteStateStoreConfig]):
             state.fingerprint,
             state.content_hash,
             state.status.value,
+            None if state.record is None else state.record.model_dump_json(),
         )
         async with self._lock:
             await asyncio.to_thread(connection.execute, _UPSERT, values)

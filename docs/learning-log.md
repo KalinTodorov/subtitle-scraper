@@ -2,6 +2,14 @@
 
 What each piece of work taught, in a few lines. Decisions themselves live in `docs/adr/`.
 
+## 23: Record inspector (implemented and drafted by Claude; rewrite it in your own words)
+
+- **A second consumer finds the gaps.** The CLI never needed to show one Record, so the public API had no way to: the StateStore forgot metadata, a Connector can only list its whole Source, and a Sink could only be searched. The server's import contract made each gap a library change (ADR 0013) instead of a workaround.
+- **Keep what is small, work out again what is large.** The Record (metadata) is small and costly to fetch again, so the StateStore keeps it. The Content is large and cheap to rebuild with the same components, so the inspector rebuilds it, and the Content Hash says whether what it shows is still what was ingested.
+- **An optional Protocol beats a new required method.** `Inspectable` sits beside `Searchable` and `RecordAware`: Sinks that can list their Chunks say so, and a third-party Sink that cannot still works, shown as "cannot tell".
+- **Schema changes need a path for old data.** SQLite has no `ADD COLUMN IF NOT EXISTS`, so the store reads `PRAGMA table_info` first; Postgres has it. An old state row gets its Record on the next Fingerprint skip, without loading anything.
+- **Offsets into the whole Record pay off.** Because Chunk and section offsets count in the whole Record (not per page), drawing Chunk boundaries, overlaps and page-spanning Chunks included, is a merge of sorted offsets.
+
 ## 21: CI and a TestPyPI release (implemented and drafted by Claude; rewrite it in your own words)
 
 - **Split tests by what they need, not by what they test.** Markers already set apart the tests that need Docker (`postgres`, `neo4j`). A third, `model`, marks the ones that download a 470 MB embedding model. The unit job deselects all three and runs on three Python versions in about 20 seconds each; one integration job, with Docker and a cached model, runs the rest once.

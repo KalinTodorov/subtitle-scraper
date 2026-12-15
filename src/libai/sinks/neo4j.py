@@ -46,10 +46,12 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
 from libai.core import (
     BaseComponent,
+    Chunk,
     ComponentConfig,
     EmbeddedChunk,
     FilterFields,
     MentionFinder,
+    Position,
     Record,
     RecordKey,
     open_components,
@@ -82,6 +84,14 @@ DELETE link
 WITH DISTINCT n
 WHERE NOT (n)--()
 DELETE n
+"""
+
+_CHUNKS_OF = """
+MATCH (c:Chunk)-[:PART_OF]->(r:Record {key: $key})
+RETURN r.source AS source, r.source_id AS source_id, c.ordinal AS ordinal,
+       c.text AS text, c.position AS position, r.country AS country,
+       r.language AS language, r.document_type AS document_type, r.date AS date
+ORDER BY c.ordinal
 """
 
 _DROP_RECORD = "MATCH (r:Record {key: $key}) DETACH DELETE r"
@@ -240,6 +250,16 @@ class Neo4jSink(BaseComponent[Neo4jSinkConfig]):
             links = links.mentioning(await _mentioned(self._mentions, chunks))
         await self._write(record.key, properties, chunks, links)
 
+    async def chunks(self, key: RecordKey) -> Sequence[Chunk]:
+        """The Chunks held for `key`, in ordinal order (`Inspectable`).
+
+        A Chunk node keeps no filter fields: they are read from its Record node.
+        """
+        records, _, _ = await self._db.execute_query(
+            _CHUNKS_OF, key=str(key), database_=self.config.database, routing_="r"
+        )
+        return [_chunk_of(row) for row in records]
+
     async def _write(
         self,
         key: RecordKey,
@@ -328,6 +348,22 @@ def _text(value: object) -> str | None:
 
 def _int(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _chunk_of(row: Mapping[str, Any]) -> Chunk:
+    day = row["date"]
+    return Chunk(
+        key=RecordKey(source=row["source"], source_id=row["source_id"]),
+        ordinal=row["ordinal"],
+        text=row["text"],
+        position=Position.model_validate_json(row["position"]),
+        filters=FilterFields(
+            country=row["country"],
+            language=row["language"],
+            document_type=row["document_type"],
+            date=day.to_native() if day is not None else None,
+        ),
+    )
 
 
 def _chunk_row(item: EmbeddedChunk) -> dict[str, Any]:
