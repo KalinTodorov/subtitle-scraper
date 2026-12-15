@@ -205,7 +205,16 @@ async def test_leaves_out_the_filters_that_are_not_configured() -> None:
     )
 
     params = api.searches()[0].url.params
-    assert not {"count_exact", "lang_exact", "docty_exact", "strdate"} & set(params)
+    assert not {"count_exact", "lang_exact", "docty_exact", "strdate", "id"} & set(params)
+
+
+async def test_asks_for_only_the_listed_documents_when_given_ids() -> None:
+    api = FakeDocumentsApi()
+
+    await fetch_all(make_connector(api, ids=["32638295", "32516723"]))
+
+    # The v3 API takes several values of one field joined by "^".
+    assert api.searches()[0].url.params["id"] == "32638295^32516723"
 
 
 def one_page(*entries: dict[str, Any]) -> dict[int, bytes]:

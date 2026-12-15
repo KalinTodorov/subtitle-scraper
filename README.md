@@ -37,7 +37,8 @@ every volume and translation of its Report, and a typed `DocumentSchema` from
 (ADR 0002). Requests are at least `min_interval:` seconds apart (default 1): the catalog
 blocks clients that ask too fast. Rate limits and server errors are retried with backoff
 (`max_retries:`, `backoff:`), honouring `Retry-After`. Route `application/pdf` to a PDF
-extractor.
+extractor. `ids: ["33065804", "33065806"]` takes only the Documents with those catalog ids, a
+set that does not move as the catalog grows.
 
 Some PDFs cannot be read: a damaged file, or a scan with no text layer. The catalog
 keeps its own text of each Document (`txturl`, in the Record's metadata as `txt_url`),
@@ -156,6 +157,20 @@ with the default, `concurrency: 1`. It pays off when Records wait on the network
 Documents took 189 s one at a time and 115 s four at a time. It does not when the embedder
 runs on this machine's CPU, which is already busy. `benchmarks/concurrency.py` times a config
 at several levels (see `docs/learning-log.md`).
+
+## Retrieval evaluation
+
+`libai.evaluation` scores a search against labelled questions. Each `LabelledQuestion`
+names the Record that answers it and one or more evidence quotes from that Record's text.
+A hit counts when its Chunk comes from that Record and holds a quote, ignoring case and
+line breaks. Labels never name Chunks, so one labelled set scores indexes built with any
+chunker. `evaluate(search, questions, ks=(1, 5, 10))` returns recall@k (the share of
+questions answered in the top k), MRR, and Record-level recall (the right Record, any
+passage).
+
+`benchmarks/retrieval.py benchmarks/retrieval.yaml` indexes 11 Kenya Documents once per
+chunker and asks the same 26 questions of each index. The findings are in
+`docs/learning-log.md`.
 
 ## Development
 

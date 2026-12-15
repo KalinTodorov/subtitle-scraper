@@ -2,6 +2,29 @@
 
 What each piece of work taught, in a few lines. Decisions themselves live in `docs/adr/`.
 
+## 20: Retrieval evaluation comparing chunkers (implemented and drafted by Claude; rewrite it in your own words)
+
+`benchmarks/retrieval.py benchmarks/retrieval.yaml` indexes 11 Kenya Documents (2 to 72 pages, about 1.1 million characters: briefs, working papers, ICRs, a report and an Economic Update) once per chunker and asks each index the same 26 labelled questions. Embedder: multilingual-e5-small on the CPU. Memory Sink, exact cosine search. December 2026. "Doc@k" is the share of questions whose Document is in the top k by any Chunk; R@k needs the Chunk that holds the answer.
+
+| Chunker | Chunks | Mean chars | Reachable | R@1 | R@3 | R@5 | R@10 | MRR@10 | Doc@1 |
+|---|---|---|---|---|---|---|---|---|---|
+| recursive, 200 tokens, overlap 30 | 1533 | 692 | 26/26 | 0.50 | 0.65 | **0.77** | 0.88 | 0.597 | 0.88 |
+| page_aware, 200, 30 | 1417 | 769 | 26/26 | 0.50 | 0.58 | 0.62 | 0.73 | 0.558 | 0.92 |
+| recursive, 400, 50 | 810 | 1260 | 26/26 | 0.46 | **0.69** | 0.73 | **0.92** | **0.613** | **1.00** |
+| page_aware, 400, 50 | 670 | 1591 | 26/26 | 0.46 | 0.65 | 0.73 | 0.88 | 0.586 | 0.96 |
+
+What was observed:
+
+- **The PageAwareChunker did not help here, and at 200 tokens it hurt.** It lost the most on the two working papers (questions 10 to 15), where it found none of the six answers. The recursive chunker found five. In those papers a page ends with footnotes. A page-aware window starts wherever the last one ended, so the Chunk with "The business grant of $360…" opens with the previous page's footnote URLs, and the answer comes after them. The recursive chunker starts that Chunk at the top of the page, with the answer first. A page break in a report is often a boundary worth keeping.
+- **The case page-aware chunking is built for never came up cleanly.** A sentence broken by a page break seldom lies next to its continuation in the extracted text. Running headers, page numbers, footnotes and photo captions sit between the two halves. In the clean-cooking note, "…sales growth over the pre-COVID / period, despite a newly imposed 14 percent value added tax" has a photo caption and the running title in the middle. Joining pages without removing headers and footers keeps them in the joined text. The noise travels into the Chunk with the sentence.
+- **26 questions measure big differences only.** One question is 0.04 of recall. Most of the gaps above are one to three questions, and per-question ranks move both ways between chunkers. The page_aware-200 drop (four questions at R@5, six on two Documents) is the only gap that looks like more than noise. It also has a cause you can read in the Chunks.
+- **Finding the Document is easy; finding the passage is not.** Doc@1 is 0.88 to 1.00 while R@1 is about 0.5. The embedder knows which report a question is about, but inside a 70-page report many Chunks are about the same thing. Larger Chunks raise Doc@1 (1.00 at 400 tokens) and R@10, and lower R@1 slightly: fewer, broader Chunks.
+- **Exact figures are where a small embedder struggles.** Misses and low ranks cluster on questions whose answer is a number in running text ("median shortfall amounted to about $9,200", "82% of property owners were eligible for disconnection"), or a phrase far from the question's words. One question ("How did property owners pay for the higher water bills…") is missed by every chunker: its answer says "to counterbalance the increase in payments, property owners increased rental income". This is what keyword and hybrid search should fix, measured in ticket 34.
+- **Label by quote, not by Chunk.** A label names a Document and a short quote from its text, and a hit counts if its Chunk holds the quote. The same labels then score every chunker, and they give a free check: whether *any* Chunk holds the quote whole ("Reachable"). It was 26/26 everywhere. The quotes are short, and 30 to 50 tokens of overlap kept every one whole.
+- **Extraction noise shows up as soon as you quote the text.** pypdfium2 turns a soft hyphen into a U+FFFE character inside the word ("voca?tional", with U+FFFE for the ?): 384 times across 10 of the 11 Documents. Two Documents split ligatures ("educati on", "fi rst"). The labels avoid those words, but embeddings and any keyword search see them. Dropping U+FFFE in the PDF extractor is a likely small fix.
+- **A labelled set needs a fixed set of Documents.** "Kenya, newest 40" changes as the catalog grows. The connector got an `ids:` filter (`id=a^b` in the API), so the evaluation always reads the same 11 Documents.
+- **Windows slows down a background process.** Run in the background, the benchmark took over an hour without finishing. In the foreground, each chunker took about a minute. `--results FILE` lets each chunker run in its own process and still reports them side by side.
+
 ## 16: Concurrency per Record, with embedding batched across Records (implemented and drafted by Claude; rewrite it in your own words)
 
 Timings, from `benchmarks/concurrency.py` on this machine (20 logical CPUs, December 2026). Each run starts from empty state, so every Record does the whole job. Opening the components (loading a model, say) is not timed.

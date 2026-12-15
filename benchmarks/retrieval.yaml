@@ -1,0 +1,120 @@
+# Retrieval evaluation: the same Kenya Documents indexed once per chunker, then
+# asked the same labelled questions.
+#   uv run python benchmarks/retrieval.py benchmarks/retrieval.yaml
+#
+# Each question names the Document that answers it and one or more evidence
+# quotes from that Document's extracted text. A hit counts when its Chunk comes
+# from that Document and holds a quote (case and line breaks ignored).
+# Quotes avoid words the PDF text breaks: soft hyphens, which come out as a
+# U+FFFE character inside the word, and split ligatures ("educati on").
+
+# The pipeline, less its chunker: each entry under `chunkers` is tried in turn.
+# State and sinks are replaced with memory ones, so every chunker starts empty.
+pipeline:
+  sources:
+    - type: documents_reports
+      # A fixed set: "the newest N" would move as the catalog grows.
+      ids:
+        - "33065804"   # Brief: Kenya School Risk Sharing Facility (2 pages)
+        - "33065806"   # Brief: Kenya Student Loan Program (2 pages)
+        - "33878705"   # Brief: how COVID-19 affected MSMEs in Kenya (4 pages)
+        - "32896651"   # Live Wire: COVID-19 and clean cooking fuels in rural Kenya (7 pages)
+        - "33661909"   # Working paper: business grants for youth entrepreneurs (29 pages)
+        - "33244980"   # Working paper: water and sanitation in Nairobi's informal settlements (55 pages)
+        - "33129276"   # ICR: Urban Water and Sanitation OBA Fund (53 pages)
+        - "33437200"   # ICR: Statistics Program for Results (72 pages)
+        - "32840338"   # Report: COVID-19 phone survey of households, round one (45 pages)
+        - "32847123"   # Report: seed potato industry diagnostic (58 pages)
+        - "33671017"   # Kenya Economic Update, December 2021 (68 pages)
+  extractor: {type: pdf}
+  embedder: {type: sentence_transformers, model: intfloat/multilingual-e5-small, batch_size: 32}
+  sinks: [{type: memory}]
+
+chunkers:
+  recursive-200: {type: recursive, max_tokens: 200, overlap: 30}
+  page_aware-200: {type: page_aware, max_tokens: 200, overlap: 30}
+  recursive-400: {type: recursive, max_tokens: 400, overlap: 50}
+  page_aware-400: {type: page_aware, max_tokens: 400, overlap: 50}
+
+ks: [1, 3, 5, 10]
+
+source: documents-reports   # the Source every question's source_id is in
+questions:
+  - question: What share of loan losses above the first-loss threshold does IFC cover for K-Rep Bank's lending to private schools?
+    source_id: "33065804"
+    evidence: ["IFC will reimburse K-Rep Bank for 63%"]
+  - question: How much has the number of private universities in Kenya grown over the last two decades?
+    source_id: "33065806"
+    evidence: ["grown from three to twenty-one"]
+  - question: What interest rate do Strathmore University students pay on their tuition loans?
+    source_id: "33065806"
+    evidence: ["base rate minus a 1 percent spread"]
+  - question: How many small businesses were interviewed in the IFC survey of Kenyan MSMEs?
+    source_id: "33878705"
+    evidence: ["business owners of 111 Kenyan MSMEs"]
+  - question: How large was the typical cash shortfall of Kenyan small businesses during the pandemic?
+    source_id: "33878705"
+    evidence: ["median shortfall amounted to about $9,200"]
+  - question: Which sector saw demand rise for most of its small businesses during COVID-19?
+    source_id: "33878705"
+    evidence: ["The health sector is the only sector where the majority of MSMEs experienced an increase in demand"]
+  - question: How did the pandemic affect sales of biogas systems in Kenya?
+    source_id: "32896651"
+    evidence: ["the company reported higher sales than in previous years"]
+  - question: Why do households cooking with biogas spend less time cooking?
+    source_id: "32896651"
+    evidence: ["the biogas stove has two side-by-side burners"]
+  - question: What new tax did clean cookstove sellers face from July 2020?
+    source_id: "32896651"
+    evidence: ["newly imposed 14 percent value added tax"]
+  - question: How much money did each young entrepreneur receive as a business grant?
+    source_id: "33661909"
+    evidence: ["The business grant of $360"]
+  - question: How many of the youth entrepreneurs answered all three rounds of phone surveys?
+    source_id: "33661909"
+    evidence: ["83% of the sample reached in all three rounds"]
+  - question: Did business development services on their own help youth businesses survive COVID-19?
+    source_id: "33661909"
+    evidence: ["no corresponding effects of business development services alone"]
+  - question: What did it cost to connect a compound in a Nairobi informal settlement to piped water and sewerage?
+    source_id: "33244980"
+    evidence: ["1,100 cost of connection"]
+  - question: Before the study, how many landlords in Nairobi's informal settlements could have had their water cut off for arrears?
+    source_id: "33244980"
+    evidence: ["82% of property owners were eligible for disconnection"]
+  - question: How did property owners pay for the higher water bills after disconnection notices were enforced?
+    source_id: "33244980"
+    evidence: ["increased rental income by renting out additional space"]
+  - question: How much water did Kenyan utilities lose as non-revenue water at the time of appraisal?
+    source_id: "33129276"
+    evidence: ["average non-revenue water was 42 percent"]
+  - question: By how much did the 2009 extraordinary tariff adjustment raise water tariffs?
+    source_id: "33129276"
+    evidence: ["tariff increase between 70 and 100 percent"]
+  - question: What was Kenya's income per person when it became a lower middle-income country?
+    source_id: "33437200"
+    evidence: ["Gross National Income per capita reached US$1,280"]
+  - question: When was poverty in Kenya last measured before the statistics program, and at what rate?
+    source_id: "33437200"
+    evidence: ["measured as 43 percent in 2005-06"]
+  - question: How many wage workers lost their jobs when COVID-19 restrictions began in March 2020?
+    source_id: "32840338"
+    evidence: ["About 30 percent of Kenyans who had wage employment in January 2020 were laid off"]
+  - question: How many households received remittances or help from the government, NGOs or politicians?
+    source_id: "32840338"
+    evidence: ["11 percent of households received remittances or assistance"]
+  - question: How long do laboratory tests on imported seed potatoes take?
+    source_id: "32847123"
+    evidence: ["The laboratory tests take 14 days"]
+  - question: How many of the potato varieties from KALRO and KEPHIS can be used for processing?
+    source_id: "32847123"
+    evidence: ["Only 5% of varieties from KALRO and KEPHIS are suitable for processing"]
+  - question: How fast is Kenya's economy expected to grow in 2022 and 2023?
+    source_id: "33671017"
+    evidence: ["projected to grow by 4.9 percent per year"]
+  - question: Will Kenya vaccinate 40 percent of its population against COVID-19 by the end of 2021?
+    source_id: "33671017"
+    evidence: ["will miss the target of vaccinating 40 percent"]
+  - question: Where does imported seed potato arrive in Kenya and who inspects it?
+    source_id: "32847123"
+    evidence: ["At the port of Mombasa, KEPHIS inspectors sample the seed"]

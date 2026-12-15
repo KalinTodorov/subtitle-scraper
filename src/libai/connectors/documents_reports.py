@@ -78,6 +78,9 @@ class DocumentsReportsConnectorConfig(PacedHttpConfig):
     document_type: str | None = None
     #: `strdate`: Documents dated on or after this day.
     start_date: date | None = None
+    #: `id`: only the Documents with these catalog ids, a fixed set that does not
+    #: move as the catalog grows (a labelled evaluation set needs one, say).
+    ids: list[str] | None = Field(default=None, min_length=1)
     #: At most this many Documents, the newest first. Unset: every one that matches.
     #: Older Documents drop out of a capped Source as new ones arrive, and the
     #: Pipeline then removes them like any Record gone from its Source (ADR 0006).
@@ -184,6 +187,8 @@ class DocumentsReportsConnector(BaseComponent[DocumentsReportsConnectorConfig]):
             query["docty_exact"] = config.document_type
         if config.start_date is not None:
             query["strdate"] = config.start_date.isoformat()
+        if config.ids is not None:
+            query["id"] = "^".join(config.ids)  # the API's "any of these values"
         return query
 
     def _record(self, entry: dict[str, Any]) -> Record | None:

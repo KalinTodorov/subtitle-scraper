@@ -1,0 +1,132 @@
+"""Retrieval evaluation: how well a search finds the answers to labelled questions.
+
+A labelled question names the Record that answers it and one or more evidence
+quotes: short passages of that Record's text that hold the answer. A hit is
+relevant when its Chunk comes from that Record and contains one of the quotes.
+Labels never name Chunks, so one labelled set scores indexes built with any
+chunker, which is what comparing chunkers needs.
+"""
+
+from __future__ import annotations
+
+import unicodedata
+from collections.abc import Awaitable, Callable, Sequence
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from libai.core import Chunk, SearchHit
+
+#: A search to evaluate: the `k` best hits for a query, best first (`Pipeline.search`, say).
+type Search = Callable[[str, int], Awaitable[Sequence[SearchHit]]]
+
+
+class LabelledQuestion(BaseModel):
+    """A question, and where its answer is: a Record and quotes from its text."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    question: str
+    source: str
+    source_id: str
+    #: Passages of the Record's text that answer the question; any one is enough.
+    evidence: list[str] = Field(min_length=1)
+
+
+class QuestionResult(BaseModel):
+    """How one question fared: ranks count from 1, and None means not in the hits."""
+
+    model_config = ConfigDict(frozen=True)
+
+    question: LabelledQuestion
+    #: The rank of the first hit that holds the evidence.
+    rank: int | None
+    #: The rank of the first hit from the right Record, evidence or not.
+    record_rank: int | None
+
+
+class Evaluation(BaseModel):
+    """The results of one evaluation, question by question, with their averages."""
+
+    model_config = ConfigDict(frozen=True)
+
+    results: list[QuestionResult]
+
+    def recall(self, k: int) -> float:
+        """The share of questions with a relevant hit in the top `k`.
+
+        Each question has one answer (any of its quotes), so this is also
+        called the hit rate.
+        """
+        return _share(self.results, k, lambda r: r.rank)
+
+    def record_recall(self, k: int) -> float:
+        """The share of questions whose Record is in the top `k`, by any of its Chunks.
+
+        Above `recall(k)`, the gap is the right Document found at the wrong passage.
+        """
+        return _share(self.results, k, lambda r: r.record_rank)
+
+    @property
+    def mrr(self) -> float:
+        """Mean reciprocal rank: the average of 1/rank of each question's first relevant hit."""
+        return sum(1 / r.rank for r in self.results if r.rank is not None) / len(self.results)
+
+
+def _share(
+    results: Sequence[QuestionResult], k: int, rank: Callable[[QuestionResult], int | None]
+) -> float:
+    found = sum(1 for result in results if (n := rank(result)) is not None and n <= k)
+    return found / len(results)
+
+
+def is_from_record(chunk: Chunk, question: LabelledQuestion) -> bool:
+    """Whether a Chunk comes from the Record that answers the question."""
+    return (chunk.key.source, chunk.key.source_id) == (question.source, question.source_id)
+
+
+def is_evidence(chunk: Chunk, question: LabelledQuestion) -> bool:
+    """Whether a Chunk answers the question: from its Record, holding one of its quotes.
+
+    A quote cut in two by a Chunk boundary is in neither Chunk, so a chunker
+    can make a question unanswerable however good the search is.
+    """
+    if not is_from_record(chunk, question):
+        return False
+    text = _normal(chunk.text)
+    return any(_normal(quote) in text for quote in question.evidence)
+
+
+def _normal(text: str) -> str:
+    """Text compared without case, and with every run of whitespace as one space.
+
+    PDF text breaks lines inside sentences, and a Chunk that spans pages joins
+    them with a line break (ADR 0009): neither should hide a quote.
+    """
+    return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+
+
+async def evaluate(
+    search: Search, questions: Sequence[LabelledQuestion], ks: Sequence[int] = (1, 5, 10)
+) -> Evaluation:
+    """Ask `search` each question for its top `max(ks)` hits and rank the first relevant one."""
+    depth = max(ks)
+    results: list[QuestionResult] = []
+    for question in questions:
+        hits = await search(question.question, depth)
+        results.append(
+            QuestionResult(
+                question=question,
+                rank=_first(hits, question, is_evidence),
+                record_rank=_first(hits, question, is_from_record),
+            )
+        )
+    return Evaluation(results=results)
+
+
+def _first(
+    hits: Sequence[SearchHit],
+    question: LabelledQuestion,
+    wanted: Callable[[Chunk, LabelledQuestion], bool],
+) -> int | None:
+    """The rank of the first hit whose Chunk `wanted` accepts for this question, from 1."""
+    return next((n for n, hit in enumerate(hits, start=1) if wanted(hit.chunk, question)), None)
