@@ -1,8 +1,8 @@
 """A polite HTTP client: requests paced apart, rate limits and transient failures retried.
 
 Shared by the components that talk to the World Bank's servers (the Documents &
-Reports connector, the txturl extractor), which sit behind a firewall that
-blocks clients asking too fast. Needs httpx: `pip install libai[worldbank]`.
+Reports and WDI connectors, the txturl extractor), some of which sit behind a
+firewall that blocks clients asking too fast. Needs httpx: `pip install libai[worldbank]`.
 """
 
 from __future__ import annotations

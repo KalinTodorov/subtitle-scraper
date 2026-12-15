@@ -11,6 +11,10 @@ sources:
   #   country: Kenya
   #   start_date: 2020-01-01
   #   max_records: 50
+  # World Development Indicators (needs libai[worldbank]): each indicator's name and
+  # definition, one Record each. Add the routes below for text/x-wdi-indicator.
+  # - type: wdi
+  #   max_records: 100
 extractor:
   type: router                # picks an extractor by each Record's MIME type
   routes:
@@ -19,6 +23,7 @@ extractor:
     # For documents_reports: when a PDF cannot be read, take the catalog's own text
     # file instead (needs libai[worldbank]; that text has no page Positions):
     #   application/pdf: {type: fallback, primary: {type: pdf}, secondary: {type: txturl}}
+    # For wdi: text/x-wdi-indicator: {type: text}
 chunker:
   type: recursive             # cuts at paragraphs, then lines, sentences, words
   max_tokens: 200             # tokens of the embedder's tokenizer (words, for the fake one)
@@ -27,6 +32,7 @@ chunker:
   #   type: router
   #   routes:
   #     text/csv: {type: whole, max_tokens: 200}             # short Records stay whole
+  #     text/x-wdi-indicator: {type: whole, max_tokens: 512}  # one Chunk per indicator
   #     application/pdf: {type: page_aware, max_tokens: 200}  # Chunks may cross page breaks
   #   default: {type: recursive, max_tokens: 200, overlap: 30}
 embedder:

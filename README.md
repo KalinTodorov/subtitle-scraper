@@ -52,6 +52,37 @@ extractor:
 The text file has no page breaks, so Content taken from it has no page Positions: its
 Chunks say where they are in the text, not on which page.
 
+## World Development Indicators
+
+The same extra brings in the indicators of the
+[Indicators API](https://api.worldbank.org/v2/source/2/indicator?format=json):
+
+```yaml
+sources:
+  - type: wdi
+    database: 2                 # the API's source id: 2 is the World Development Indicators
+    max_records: 100            # leave out for all (about 1,500)
+extractor:
+  type: router
+  routes:
+    text/x-wdi-indicator: {type: text}
+chunker:
+  type: router
+  routes:
+    text/x-wdi-indicator: {type: whole, max_tokens: 512}   # one Chunk per indicator
+  default: {type: recursive, max_tokens: 200, overlap: 30}
+```
+
+Each indicator is one Record keyed by its code (`SP.POP.TOTL`): its metadata, not its data
+points. The list the API pages through already holds everything about an indicator, so
+`load()` downloads nothing: it writes the name, code, topics, definition and source as
+text. The API dates no indicator, so the Fingerprint is a hash of its entry, and an
+indicator that a new release leaves alone is skipped. The metadata holds `name`, `topics`,
+`url` (its page on data.worldbank.org) and a typed `TimeseriesSchema` as `schema_metadata`.
+Its MIME type, `text/x-wdi-indicator`, lets the routers keep indicators whole while other
+text is cut. A few definitions run past 400 words; with a model that counts more tokens than
+words, those exceed `max_tokens` and become Failed Records rather than being cut short.
+
 ## PDF extraction and licensing
 
 PDFs are read with [pypdfium2](https://github.com/pypdfium2-team/pypdfium2) (PDFium,

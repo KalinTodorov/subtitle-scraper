@@ -2,6 +2,17 @@
 
 What each piece of work taught, in a few lines. Decisions themselves live in `docs/adr/`.
 
+## 15: WDI indicator connector (implemented and drafted by Claude; rewrite it in your own words)
+
+What in the Connector interface helped or got in the way:
+
+- **The lazy payload had nothing to be lazy about.** `fetch()` without payloads, then `load()`, pays off when the payload is a large PDF. For an indicator, the list answer already holds everything there is to read, so `load()` only writes text from the Record's metadata and makes no request. The interface still fit, but its two steps did no work here. `content_ref` became a pointer kept for traceability, not something `load()` follows.
+- **A Fingerprint can be made when the Source gives none.** The Indicators API dates no indicator. A hash of the whole entry (keys sorted) changes exactly when the entry does, so an unchanged indicator is still skipped. The Content Hash would have saved the embedding anyway, but the Fingerprint skips the step before it.
+- **The MIME type was enough for routing.** Ticket 07 kept "routing by Record kind" for later. Giving indicators their own MIME type let the routers that already exist send them to the `whole` chunker. A `kind` field on Record would have changed the core model for something a string the core already has could do.
+- **`FilterFields` is shaped like a Document.** Country, document type and date mean nothing for an indicator, so only `language` is set. Filtering by Source (`SearchFilters.sources`) is what tells indicators and Documents apart in search.
+- **"No truncation" shows up with real data.** About 1% of WDI definitions run past 400 words. With a tokenizer that counts more tokens than words, those go over a 512-token `max_tokens`, and the `WholeRecordChunker` fails them instead of cutting them short. The Run Report shows them, so it is a choice you can see.
+- **The same HTTP client, unchanged.** `PacedHttpClient`, written for the Documents connector and shared with the txturl extractor, gave pacing and retries with no new code. Faking the API at the transport let one connector run against recorded pages in both its own tests and a whole Pipeline built from YAML.
+
 ## 12: OpenAI and Azure OpenAI embedders (implemented and drafted by Claude; rewrite it in your own words)
 
 - **Fake at the transport, not the client.** `httpx.MockTransport` answers the embedder's real HTTP requests, so the tests see the URL, headers and JSON the embedder actually sends, and the `EmbedderContract` runs unchanged with no network.

@@ -24,8 +24,9 @@ pgvector = ["psycopg[binary]>=3.2"]
 postgres = ["psycopg[binary]>=3.2"]
 # The `openai` and `azure_openai` embedders: the embeddings API, over httpx.
 openai = ["httpx>=0.27"]
-# The `documents_reports` connector: the World Bank Documents & Reports API, with typed
-# DocumentSchema metadata from metadataschemas (which pulls in pandas).
+# The `documents_reports` and `wdi` connectors: the World Bank Documents & Reports and
+# Indicators APIs, with typed DocumentSchema and TimeseriesSchema metadata from
+# metadataschemas (which pulls in pandas).
 worldbank = ["httpx>=0.27", "metadataschemas>=0.2"]
 
 [project.scripts]

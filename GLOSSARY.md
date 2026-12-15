@@ -16,6 +16,10 @@ _Avoid_: Document (reserved, see below), item, entry
 One entry in the World Bank Documents & Reports catalog: a single file covering one volume in one language. It is one kind of **Record**.
 _Avoid_: using "document" for any Record that is not a catalog entry
 
+**Indicator**:
+One series in the World Bank's Indicators API, such as `SP.POP.TOTL` (population, total), identified by its code. As a **Record** it carries the series' description (its name, definition, topics and source), not its data points.
+_Avoid_: series, timeseries (fine for the metadata schema's name, not for the Record), variable
+
 **Report**:
 A publication that may be split across several **Documents**, one per volume and per translation, which all share a report number.
 _Avoid_: publication, document (when the whole multi-volume work is meant), report (for a Run Report)

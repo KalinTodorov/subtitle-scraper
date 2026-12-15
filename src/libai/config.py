@@ -31,6 +31,7 @@ from libai.connectors.documents_reports import (
     DocumentsReportsConnectorConfig,
 )
 from libai.connectors.files import FileConnector, FileConnectorConfig
+from libai.connectors.wdi import WdiIndicatorConnector, WdiIndicatorConnectorConfig
 from libai.core import (
     Chunker,
     ComponentConfig,
@@ -190,6 +191,7 @@ def _token_chunker[C: ComponentConfig](
 
 CONNECTORS.register("files", FileConnectorConfig, FileConnector)
 CONNECTORS.register("documents_reports", DocumentsReportsConnectorConfig, DocumentsReportsConnector)
+CONNECTORS.register("wdi", WdiIndicatorConnectorConfig, WdiIndicatorConnector)
 EXTRACTORS.register("text", TextExtractorConfig, TextExtractor)
 EXTRACTORS.register("pdf", PdfExtractorConfig, PdfExtractor)
 EXTRACTORS.register("pymupdf", PyMuPdfExtractorConfig, PyMuPdfExtractor)
