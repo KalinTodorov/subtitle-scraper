@@ -356,8 +356,9 @@ def build_pipeline(config: PipelineConfig | Mapping[str, Any] | Path) -> Pipelin
     elif not isinstance(config, PipelineConfig):
         config = parse_config(config)
     embedder = EMBEDDERS.create(config.embedder)
-    # The chunker counts with the embedder itself: the batcher only embeds.
-    searching = embedder if config.concurrency == 1 else BatchingEmbedder(embedder)
+    # Above concurrency 1 the Pipeline embeds through a batcher, for ingestion and
+    # search alike; the chunker still counts tokens with the unwrapped embedder.
+    pipeline_embedder = embedder if config.concurrency == 1 else BatchingEmbedder(embedder)
     sinks = [SINKS.create(spec) for spec in config.sinks]
     try:
         RetrievalConfig.model_validate(config.retrieval or {})
@@ -367,9 +368,9 @@ def build_pipeline(config: PipelineConfig | Mapping[str, Any] | Path) -> Pipelin
         connectors=[CONNECTORS.create(spec) for spec in config.sources],
         extractor=EXTRACTORS.create(config.extractor),
         chunker=CHUNKERS.create(config.chunker)(embedder),
-        embedder=searching,
+        embedder=pipeline_embedder,
         sinks=sinks,
         state=STATE_STORES.create(config.state),
         concurrency=config.concurrency,
-        retriever=Retriever(embedder=searching, sinks=sinks),
+        retriever=Retriever(embedder=pipeline_embedder, sinks=sinks),
     )

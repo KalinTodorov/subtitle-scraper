@@ -530,7 +530,8 @@ class Pipeline:
 
         The Retriever answers: the one the factory built from `retrieval:`, or,
         without one, a default over this Pipeline's current Embedder and Sinks.
-        The Pipeline opens its components for the call; the Retriever searches.
+        The Pipeline opens its own components for the call; the Retriever searches.
+        A Retriever injected over other components must already have them open.
         """
         retriever = (
             self.retriever

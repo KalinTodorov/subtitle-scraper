@@ -50,6 +50,12 @@ class Retriever:
     Use it as `async with retriever:` to keep its components open across several
     searches. `search()` also works on components the caller has already opened;
     `search_sync()` opens them for one call, for callers without an event loop.
+
+    Mind who owns the components. The factory builds a Retriever over the
+    Pipeline's own Embedder and Sinks, which the Pipeline opens before delegating
+    here, so enter such a Retriever yourself only when the Pipeline is not open
+    (entering it twice would open the same components twice). A Retriever you
+    build over other components owns them: open it, or open them, before search.
     """
 
     def __init__(self, *, embedder: Embedder, sinks: Sequence[Sink]) -> None:
