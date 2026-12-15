@@ -10,9 +10,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 
-from libai import Pipeline, PipelineEvent, RunFinished
+from libai import Observer, PipelineEvent, RunFinished, RunReport
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +23,8 @@ class LiveRun:
     def __init__(self) -> None:
         self.events: list[PipelineEvent] = []
         self.finished = False
+        #: What stopped the run, if it raised: before its first event, it says why it never began.
+        self.error: Exception | None = None
         self._changed = asyncio.Condition()
 
     @property
@@ -36,10 +38,11 @@ class LiveRun:
             self.finished = self.finished or isinstance(event, RunFinished)
             self._changed.notify_all()
 
-    async def end(self) -> None:
+    async def end(self, error: Exception | None = None) -> None:
         """Mark the run over even if no RunFinished came (it failed to start, say)."""
         async with self._changed:
             self.finished = True
+            self.error = error
             self._changed.notify_all()
 
     async def started(self) -> str:
@@ -47,7 +50,10 @@ class LiveRun:
         async with self._changed:
             await self._changed.wait_for(lambda: bool(self.events) or self.finished)
         if self.run_id is None:
-            raise RunNotStarted("The Ingestion Run ended before it started")
+            reason = f": {self.error}" if self.error is not None else ""
+            raise RunNotStarted(
+                f"The Ingestion Run ended before it started{reason}"
+            ) from self.error
         return self.run_id
 
     async def follow(self, after: int = 0) -> AsyncIterator[PipelineEvent]:
@@ -76,11 +82,15 @@ class RunInProgress(Exception):
     """A run was asked for while another one is still going."""
 
 
-class Runner:
-    """Starts Ingestion Runs of one Pipeline in the background, one at a time."""
+#: What starts one run, sending its events to the observers it is given:
+#: `lambda observers: pipeline.retry(run_id, observers=observers)`, say.
+type Launch = Callable[[Sequence[Observer]], Awaitable[RunReport]]
 
-    def __init__(self, pipeline: Pipeline) -> None:
-        self.pipeline = pipeline
+
+class Runner:
+    """Starts Ingestion Runs in the background, one at a time."""
+
+    def __init__(self) -> None:
         #: The run started last; it stays here after it ends, for pages still following it.
         self.latest: LiveRun | None = None
         self._task: asyncio.Task[None] | None = None
@@ -95,26 +105,30 @@ class Runner:
         run = self.following(run_id)
         return run if run is not None and not run.finished else None
 
-    async def start(self) -> str:
-        """Start a full run; return its id once it has started.
+    async def start(self, launch: Launch) -> str:
+        """Start the run `launch` starts; return its id once it has started.
 
-        Raises RunInProgress if the run started before it has not ended.
+        Raises RunInProgress if the run started before it has not ended, and
+        RunNotStarted, from what it raised, if the run ended before its first
+        event (a retry of a Source no longer configured, say).
         """
         if self.latest is not None and not self.latest.finished:
             raise RunInProgress(f"Run {self.latest.run_id} has not finished")
         live = LiveRun()
         self.latest = live
-        self._task = asyncio.create_task(self._execute(live))
+        self._task = asyncio.create_task(self._execute(launch, live))
         return await live.started()
 
-    async def _execute(self, live: LiveRun) -> None:
+    async def _execute(self, launch: Launch, live: LiveRun) -> None:
+        error: Exception | None = None
         try:
-            await self.pipeline.run(observers=[live])
-        except Exception:
+            await launch([live])
+        except Exception as exc:
             # The run's RunFinished already says why it stopped; the log keeps the traceback.
             logger.exception("Ingestion Run %s stopped", live.run_id)
+            error = exc
         finally:
-            await live.end()
+            await live.end(error)
 
     async def stop(self) -> None:
         """Cancel the run still going, if any, and wait for it to wind down."""

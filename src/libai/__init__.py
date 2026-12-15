@@ -1,13 +1,14 @@
 """LibAI: turn Sources into traceable, retrievable Chunks for RAG.
 
-The public API: build a Pipeline from config, run it, search it, inspect
+The public API: build a Pipeline (or one Connector) from config, run it, search it, inspect
 one Record and its neighbourhood in the graph, and the events a run sends its observers.
 """
 
-from libai.config import ConfigError, build_pipeline, load_config
+from libai.config import ConfigError, PipelineConfig, build_connector, build_pipeline, load_config
 from libai.core import (
     Chunk,
     ChunksIndexed,
+    Connector,
     Content,
     EmbedderMismatchError,
     GraphLink,
@@ -40,6 +41,7 @@ __all__ = [
     "Chunk",
     "ChunksIndexed",
     "ConfigError",
+    "Connector",
     "Content",
     "EmbedderMismatchError",
     "GraphLink",
@@ -48,6 +50,7 @@ __all__ = [
     "Neighbourhood",
     "Observer",
     "Pipeline",
+    "PipelineConfig",
     "PipelineEvent",
     "Position",
     "Record",
@@ -68,6 +71,7 @@ __all__ = [
     "SkipReason",
     "Stage",
     "StageStarted",
+    "build_connector",
     "build_pipeline",
     "load_config",
 ]

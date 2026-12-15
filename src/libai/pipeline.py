@@ -152,7 +152,11 @@ class Pipeline:
     # -- ingestion ---------------------------------------------------------
 
     async def run(
-        self, *, observers: Sequence[Observer] = (), fail_fast: bool = False
+        self,
+        *,
+        observers: Sequence[Observer] = (),
+        fail_fast: bool = False,
+        connectors: Sequence[Connector] | None = None,
     ) -> RunReport:
         """Bring every Sink in line with every Source; return what the run did.
 
@@ -171,9 +175,43 @@ class Pipeline:
         However the run stops (an error, an observer or the StateStore failing,
         cancellation), it still sends `RunFinished` with `aborted` set, to every
         recipient that will take it, and then raises the original error.
+
+        `connectors` limits the run to some Sources: the run fetches from them
+        alone, in that order, and leaves every other Source alone. Each must
+        name a Source of this Pipeline, and one Source only once. A Connector
+        that is one of the Pipeline's own runs its Source in full. Any other
+        stands in for the configured Connector of its Source, narrowed (by a
+        country or a cap chosen in the UI, say): its fetch does not list the
+        whole Source, so the run removes none of that Source's Records, and
+        the Records it does not yield wait for the next full run. The run
+        opens and closes such a Connector itself. `RunStarted` names the
+        Sources the run fetched from, and which were narrowed.
+
+        Raises ValueError, before anything is fetched, if `connectors` is
+        empty or names a Source this Pipeline does not, or one twice.
         """
-        async with self._opened():
-            return await self._run(observers, fail_fast)
+        chosen = self.connectors if connectors is None else self._chosen(connectors)
+        narrowed = [c for c in chosen if not any(c is own for own in self.connectors)]
+        async with self._opened(), await open_components(narrowed):
+            return await self._run(
+                observers,
+                fail_fast,
+                connectors=chosen,
+                sources=None if connectors is None else tuple(c.source for c in chosen),
+                narrowed=tuple(c.source for c in narrowed),
+            )
+
+    def _chosen(self, connectors: Sequence[Connector]) -> tuple[Connector, ...]:
+        """`connectors`, once each has been checked to name a Source of this Pipeline."""
+        if not connectors:
+            raise ValueError("A run needs at least one Connector")
+        names = [connector.source for connector in connectors]
+        if len(set(names)) != len(names):
+            raise ValueError(f"A run names a Source twice: {names}")
+        unknown = set(names) - {connector.source for connector in self.connectors}
+        if unknown:
+            raise ValueError(f"No configured Source {sorted(unknown)} in this Pipeline")
+        return tuple(connectors)
 
     async def retry(
         self, run_id: str, *, observers: Sequence[Observer] = (), fail_fast: bool = False
@@ -212,19 +250,30 @@ class Pipeline:
         *,
         only: frozenset[RecordKey] | None = None,
         retry_of: str | None = None,
+        connectors: Sequence[Connector] | None = None,
+        sources: tuple[str, ...] | None = None,
+        narrowed: tuple[str, ...] = (),
     ) -> RunReport:
-        """One Ingestion Run over every Record, or over the Records in `only`."""
+        """One Ingestion Run over every Record, or over the Records in `only`.
+
+        It fetches from `connectors` (the Pipeline's own by default), and
+        removes no Record of a Source in `narrowed`.
+        """
         report = RunReport()
         # The StateStore keeps each event before any observer hears of it.
         recipients: tuple[Observer, ...] = (_EventLog(self.state), report, *observers)
         run = _Run(run_id=uuid4().hex, observers=recipients, fail_fast=fail_fast, only=only)
         try:
-            await run.emit(RunStarted(run_id=run.run_id, retry_of=retry_of))
-            for connector in self.connectors:
+            started = RunStarted(
+                run_id=run.run_id, retry_of=retry_of, sources=sources, narrowed=narrowed
+            )
+            await run.emit(started)
+            for connector in self.connectors if connectors is None else connectors:
                 if not run.wants_source(connector.source):
                     continue
                 seen = await self._process_all(connector, run)
-                await self._remove_vanished(connector.source, seen, run)
+                if connector.source not in narrowed:
+                    await self._remove_vanished(connector.source, seen, run)
         except BaseException as exc:
             await run.abort(_describe(exc))
             raise

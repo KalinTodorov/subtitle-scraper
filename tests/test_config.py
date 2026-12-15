@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from libai.config import ConfigError, build_pipeline, load_config
+from libai.config import ConfigError, build_connector, build_pipeline, load_config
 from libai.connectors.files import FileConnector
 from libai.sinks.neo4j import Neo4jSink
 from libai.sinks.pgvector import PgVectorSink
@@ -155,3 +155,11 @@ def test_the_state_store_backend_is_chosen_in_yaml(
     assert isinstance(postgres, PostgresStateStore)
     assert postgres.config.prefix == "ingest"
     assert "s3cret" not in repr(postgres.config), "the password must not show up in logs"
+
+
+def test_build_connector_makes_one_source_from_its_section(tmp_path: Path) -> None:
+    connector = build_connector({"type": "files", "name": "docs", "path": str(tmp_path)})
+
+    assert isinstance(connector, FileConnector) and connector.source == "docs"
+    with pytest.raises(ConfigError, match="country"):
+        build_connector({"type": "files", "path": str(tmp_path), "country": "Kenya"})

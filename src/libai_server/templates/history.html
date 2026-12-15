@@ -1,9 +1,20 @@
 {% extends "base.html" %}
-{% from "_macros.html" import run_status, counts %}
+{% from "_macros.html" import run_status, counts, scope, retry_button %}
 {% block title %}Run history · LibAI{% endblock %}
 {% block content %}
 <h1>Ingestion Runs</h1>
-<form method="post" action="/runs">
+{% if error %}<p class="problem">{{ error }}</p>{% endif %}
+<form method="post" action="/runs" class="start">
+  {% for name, narrowable in sources %}
+  <fieldset>
+    <label><input type="checkbox" name="source" value="{{ name }}" checked> {{ name }}</label>
+    {% if narrowable %}
+    <textarea name="settings.{{ name }}" rows="3" cols="40"
+      placeholder="Narrow this run: settings to change, e.g.&#10;country: Kenya&#10;start_date: 2020-01-01&#10;max_records: 50"></textarea>
+    {% endif %}
+  </fieldset>
+  {% endfor %}
+  <p class="hint">A narrowed Source removes none of its Records this run: those its fetch does not yield wait for the next full run.</p>
   <button{% if live_ids %} disabled{% endif %}>Start an Ingestion Run</button>
 </form>
 {% if not reports %}
@@ -18,13 +29,14 @@
         {% if report.retry_of %}<br>retry of <a href="/runs/{{ report.retry_of }}"><code>{{ report.retry_of }}</code></a>{% endif %}</td>
       <td>{{ report.started_at.strftime("%Y-%m-%d %H:%M:%S") if report.started_at else "" }}</td>
       <td>{{ run_status(report, report.run_id in live_ids) }}</td>
-      <td>{{ counts(report) }}
+      <td>{{ scope(report) }} {{ counts(report) }}
         {% if report.failed %}
         <ul class="failures">
           {% for failure in report.failed %}
           <li><span class="key">{{ failure.key }}</span> at {{ failure.stage }}{% if failure.removing %} while removing it{% endif %}: {{ failure.reason }}</li>
           {% endfor %}
         </ul>
+        {% if report.run_id not in live_ids %}{{ retry_button(report) }}{% endif %}
         {% endif %}
       </td>
     </tr>

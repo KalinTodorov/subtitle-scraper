@@ -161,6 +161,28 @@ shows which run each retry retried. Retrying the same run twice is safe. A Recor
 the first retry is skipped by its Fingerprint, or else replaced whole in every Sink, so no Sink
 ends up holding it twice.
 
+### Runs of some Sources, and narrowed Sources (ticket 27)
+
+`Pipeline.run(connectors=[...])` runs only the Sources it is given, in that order, and leaves
+every other Source alone. Each Connector must name a Source of the Pipeline, and a Source only
+once, or the run is refused before it starts. A Connector that is one of the Pipeline's own
+runs its Source in full, removal included. Any other is a **narrowed** stand-in for its
+Source's Connector, built with `build_connector(section)` from the Source's `sources:`
+section with some settings changed. Its fetch does not list the whole Source, so the run
+removes none of that Source's Records (ADR 0006). The run opens and closes such a Connector
+itself. `RunStarted` (and so `RunReport`) carries `sources` (None for a full run) and
+`narrowed`.
+
+The server's run history page starts such runs. A checkbox per Source chooses the Sources. A
+textarea per Source takes settings to change, as YAML (`country: Kenya`,
+`start_date: 2020-01-01`, `max_records: 50`), merged into that Source's section
+(`libai_server/starting.py`). So the server knows no Connector type. A setting the Connector
+refuses, or a change to `type` or `name`, is shown on the page and nothing starts. The page
+never shows a section's values, because their `${VAR}`s are already resolved and may be
+secrets. A run with failures has a Retry button, on the history page and in its Run view,
+that calls `Pipeline.retry`. Either kind of run executes as a background task in the server
+process (`Runner`, one at a time), and its Run view streams it like any other.
+
 ### Concurrency: Records at once, embedding in batches (ticket 16)
 
 `concurrency: N` at the top of the YAML (default 1) lets a run process up to N Records at

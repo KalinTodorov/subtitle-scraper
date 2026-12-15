@@ -181,8 +181,12 @@ uv run libai-server -c libai.yaml   # http://127.0.0.1:8000 (--host, --port)
 ```
 
 lists every Ingestion Run the StateStore kept, newest first, with its counts and its
-Failed Records. "Start an Ingestion Run" runs the configured Pipeline in the server
-process (one run at a time), and its page follows each Record through the stages as it
+Failed Records. "Start an Ingestion Run" runs the Sources you tick in the server process
+(one run at a time). Each Source can be narrowed for that run by writing settings to change,
+as YAML (`country: Kenya`, `start_date: 2020-01-01`, `max_records: 50`); a narrowed Source
+removes none of its Records, and those it leaves out wait for the next full run. A run with
+Failed Records has a "Retry" button that runs only those again; retrying twice is safe. A
+run's page follows each Record through the stages as it
 happens, over server-sent events: skipped Records greyed out, Failed Records in red with
 the stage and the reason. "Records" lists every Record the StateStore knows, and a
 Record's page (linked from each row of a run) is the Record inspector: its metadata, its

@@ -6,6 +6,17 @@
 {%- endif %}
 {%- endmacro %}
 
+{% macro scope(report) -%}
+{% if report.sources is not none %}Sources: {{ report.sources | join(", ") }}.{% endif %}
+{% if report.narrowed %}<span class="narrowed">narrowed: {{ report.narrowed | join(", ") }} (nothing of theirs removed)</span>{% endif %}
+{%- endmacro %}
+
+{% macro retry_button(report) -%}
+<form method="post" action="/runs/{{ report.run_id }}/retry" class="inline">
+  <button>Retry {{ report.failed | length }} Failed Record{{ "s" if report.failed | length != 1 }}</button>
+</form>
+{%- endmacro %}
+
 {% macro counts(report) -%}
 {{ report.records }} records: {{ report.ingested }} ingested, {{ report.skipped }} skipped,
 {{ report.same_content }} with the same content, {{ report.removed }} removed,

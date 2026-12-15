@@ -1,9 +1,11 @@
 {% extends "base.html" %}
-{% from "_macros.html" import summary, record_row %}
+{% from "_macros.html" import summary, record_row, scope, retry_button %}
 {% block title %}Run {{ view.report.run_id }} · LibAI{% endblock %}
 {% block content %}
 <h1>Ingestion Run <code>{{ view.report.run_id }}</code></h1>
 {% if view.report.retry_of %}<p>Retries the Failed Records of <a href="/runs/{{ view.report.retry_of }}"><code>{{ view.report.retry_of }}</code></a>.</p>{% endif %}
+{% if view.report.sources is not none or view.report.narrowed %}<p>{{ scope(view.report) }}</p>{% endif %}
+{% if view.report.failed and not live %}{{ retry_button(view.report) }}{% endif %}
 <div id="run"{% if stream %} hx-ext="sse" sse-connect="{{ stream }}" sse-swap="message" hx-swap="none" sse-close="done"{% endif %}>
   {{ summary(view, live) }}
   <div id="records">

@@ -48,10 +48,16 @@ class RunStarted(_Event):
     """The first event of every run: its `run_id` names the run from here on.
 
     `retry_of` names the earlier run whose Failed Records this run retries.
+    `sources` names the only Sources the run fetched from, None for every one.
+    `narrowed` names those of them fetched through a narrower Connector than
+    the configured one (a filter chosen in the UI, say): the run removed none
+    of their Records, because its fetch did not list the whole Source.
     """
 
     type: Literal["run_started"] = "run_started"
     retry_of: str | None = None
+    sources: tuple[str, ...] | None = None
+    narrowed: tuple[str, ...] = ()
 
 
 class StageStarted(_Event):

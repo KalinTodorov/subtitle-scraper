@@ -13,6 +13,7 @@ from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
+from urllib.parse import parse_qs
 
 from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -23,8 +24,10 @@ from libai import (
     EmbedderMismatchError,
     GraphUnavailableError,
     Pipeline,
+    PipelineConfig,
     PipelineEvent,
     RecordKey,
+    RunReport,
     SearchFilters,
     SearchHit,
     SearchUnavailableError,
@@ -32,7 +35,8 @@ from libai import (
 from libai_server.answering import Answer, Answerer, AnswerError
 from libai_server.graph import elements, graph_url
 from libai_server.inspector import cut, record_url
-from libai_server.live import RunInProgress, Runner, RunNotStarted
+from libai_server.live import Launch, RunInProgress, Runner, RunNotStarted
+from libai_server.starting import RunRequestError, chosen_connectors
 from libai_server.view import STAGES, RunView
 
 TEMPLATES = Path(__file__).parent / "templates"
@@ -49,12 +53,23 @@ NO_ANSWERER = (
 MAX_ANSWER_CHUNKS = 20
 
 
-def create_app(pipeline: Pipeline, answerer: Answerer | None = None) -> FastAPI:
+def create_app(
+    pipeline: Pipeline, answerer: Answerer | None = None, *, config: PipelineConfig | None = None
+) -> FastAPI:
     """The web UI over `pipeline`, which the app keeps open while it serves.
 
     Without an `answerer`, every page but the answer page works as usual.
+    `config` is what `pipeline` was built from: without it a run started here
+    can choose Sources but not narrow them, since narrowing changes settings
+    in a Source's section.
     """
-    runner = Runner(pipeline)
+    runner = Runner()
+    # build_pipeline makes one Connector per `sources:` section, in order.
+    sections = (
+        {}
+        if config is None
+        else dict(zip((c.source for c in pipeline.connectors), config.sources, strict=True))
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -71,13 +86,37 @@ def create_app(pipeline: Pipeline, answerer: Answerer | None = None) -> FastAPI:
     templates.env.globals["graph_url"] = graph_url
 
     @app.get("/", response_class=HTMLResponse)
-    async def history(request: Request) -> HTMLResponse:
-        """Every Ingestion Run the StateStore kept, newest first, with its Failed Records."""
+    async def history_view(request: Request) -> HTMLResponse:
+        """Every Ingestion Run the StateStore kept, newest first, with its Failed Records.
+
+        The form above them starts a run of the Sources chosen, each maybe narrowed.
+        """
+        return await history(request)
+
+    async def history(
+        request: Request, error: str | None = None, status_code: int = 200
+    ) -> HTMLResponse:
+        """The run history page, saying `error` above the runs if a run did not start."""
         reports = list(reversed(await pipeline.runs()))
         live_ids = {r.run_id for r in reports if r.run_id and runner.live(r.run_id)}
-        return templates.TemplateResponse(
-            request, "history.html", {"reports": reports, "live_ids": live_ids}
-        )
+        context = {
+            "reports": reports,
+            "live_ids": live_ids,
+            "sources": [(c.source, c.source in sections) for c in pipeline.connectors],
+            "error": error,
+        }
+        return templates.TemplateResponse(request, "history.html", context, status_code=status_code)
+
+    async def start(request: Request, launch: Launch) -> HTMLResponse | RedirectResponse:
+        """Start a run in the background and show it, or say on the history page why not."""
+        try:
+            run_id = await runner.start(launch)
+        except RunInProgress as exc:
+            return await history(request, str(exc), 409)
+        except RunNotStarted as exc:  # the server log has the traceback
+            refused = isinstance(exc.__cause__, ValueError)
+            return await history(request, str(exc), 400 if refused else 500)
+        return RedirectResponse(f"/runs/{run_id}", status_code=303)
 
     @app.get("/search", response_class=HTMLResponse)
     async def search(
@@ -161,16 +200,35 @@ def create_app(pipeline: Pipeline, answerer: Answerer | None = None) -> FastAPI:
             },
         )
 
-    @app.post("/runs")
-    async def start_run() -> RedirectResponse:
-        """Start a full Ingestion Run in the background and show it."""
+    @app.post("/runs", response_model=None)
+    async def start_run(request: Request) -> HTMLResponse | RedirectResponse:
+        """Start an Ingestion Run of the Sources the form chose, each maybe narrowed.
+
+        A narrowed Source's Records that its fetch does not yield are not
+        removed; they wait for the next full run.
+        """
+        form = parse_qs((await request.body()).decode(), keep_blank_values=True)
         try:
-            run_id = await runner.start()
-        except RunInProgress as exc:
-            raise HTTPException(409, str(exc)) from exc
-        except RunNotStarted as exc:  # the server log has the traceback
-            raise HTTPException(500, str(exc)) from exc
-        return RedirectResponse(f"/runs/{run_id}", status_code=303)
+            connectors = chosen_connectors(form, pipeline, sections)
+        except RunRequestError as exc:
+            return await history(request, str(exc), 400)
+        return await start(
+            request, lambda observers: pipeline.run(observers=observers, connectors=connectors)
+        )
+
+    @app.post("/runs/{run_id}/retry", response_model=None)
+    async def retry_run(request: Request, run_id: str) -> HTMLResponse | RedirectResponse:
+        """Run again, in the background, only the Failed Records of the run `run_id`.
+
+        Safe to repeat: a Record a retry fixed is skipped by the next one, or
+        else replaced whole, so no Sink holds it twice.
+        """
+        report = RunReport.from_events(await pipeline.events(run_id))
+        if report.run_id is None:
+            raise HTTPException(404, f"No Ingestion Run {run_id!r}")
+        if not report.failed:
+            return await history(request, f"Run {run_id} has no Failed Records to retry", 400)
+        return await start(request, lambda observers: pipeline.retry(run_id, observers=observers))
 
     @app.get("/runs/{run_id}", response_class=HTMLResponse)
     async def run_view(request: Request, run_id: str) -> HTMLResponse:

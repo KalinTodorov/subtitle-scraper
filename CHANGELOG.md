@@ -44,6 +44,14 @@ the same version with `uv version X.Y.Z`, commit, then tag `vX.Y.Z` and push the
 - The graph view in `libai_server` (`/graph/...`, linked from each Record's page): a
   Document's Countries, Projects and Report, the Indicators it mentions and the other
   Documents of its Report, drawn with cytoscape.js; each Record in it opens in the inspector.
+- `Pipeline.run(connectors=[...])`: a run of only some Sources. A Connector other than the
+  Pipeline's own stands in, narrowed, for its Source's, and the run removes none of that
+  Source's Records. `RunStarted` and `RunReport` say which Sources a run fetched
+  (`sources`) and which it narrowed (`narrowed`). `build_connector(section)`, `Connector`
+  and `PipelineConfig` are exported from `libai`.
+- In `libai_server`, starting a run chooses its Sources and narrows any of them with
+  settings written as YAML, and a run's Failed Records can be retried from its row in the
+  run history or from its Run view.
 
 ### Changed
 

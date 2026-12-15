@@ -336,6 +336,15 @@ def parse_config(raw: Any, env_file: Path | None = Path(".env")) -> PipelineConf
         raise ConfigError(str(exc)) from exc
 
 
+def build_connector(spec: Mapping[str, Any]) -> Connector:
+    """The Connector one `sources:` section describes, its `${VAR}`s already resolved.
+
+    For a run over a Source narrowed from its configured section (the UI's
+    filters merged into it, say): `Pipeline.run(connectors=[...])`.
+    """
+    return CONNECTORS.create(spec)
+
+
 def build_pipeline(config: PipelineConfig | Mapping[str, Any] | Path) -> Pipeline:
     """Build a Pipeline from a config object, a mapping, or a YAML file path."""
     if isinstance(config, Path):
