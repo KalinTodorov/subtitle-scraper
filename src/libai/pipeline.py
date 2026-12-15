@@ -16,7 +16,7 @@ from contextlib import (
     asynccontextmanager,
     suppress,
 )
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import TracebackType
 from typing import Self
 from uuid import uuid4
@@ -75,6 +75,7 @@ class Pipeline:
         embedder: Embedder,
         sinks: Sequence[Sink],
         state: StateStore,
+        concurrency: int = 1,
     ) -> None:
         if not connectors:
             raise ValueError("A Pipeline needs at least one Connector")
@@ -84,12 +85,16 @@ class Pipeline:
         if len(set(names)) != len(names):
             # Each Connector's removal pass would delete the other's Records.
             raise ValueError(f"Two Connectors share a Source name: {names}")
+        if concurrency < 1:
+            raise ValueError(f"concurrency must be at least 1, not {concurrency}")
         self.connectors = tuple(connectors)
         self.extractor = extractor
         self.chunker = chunker
         self.embedder = embedder
         self.sinks = tuple(sinks)
         self.state = state
+        #: How many Records are processed at once.
+        self.concurrency = concurrency
         self._stack: AsyncExitStack | None = None
 
     # -- lifecycle ---------------------------------------------------------
@@ -136,9 +141,11 @@ class Pipeline:
     ) -> RunReport:
         """Bring every Sink in line with every Source; return what the run did.
 
-        Each Record goes through every stage it needs (see `_process`). Once a
-        Source's fetch has finished, its Records that the StateStore knows but
-        the fetch no longer yielded are removed (see `_remove_vanished`).
+        Each Record goes through every stage it needs (see `_process`), up to
+        `concurrency` Records at once (see `_process_all`). Once a Source's
+        fetch has finished, and every Record it yielded is done, its Records
+        that the StateStore knows but the fetch no longer yielded are removed
+        (see `_remove_vanished`).
 
         Every step is sent as an event to `observers`, in order. A Record that
         fails in a stage becomes a Failed Record (a `RecordFailed` event) and
@@ -158,24 +165,56 @@ class Pipeline:
             try:
                 await run.emit(RunStarted(run_id=run.run_id))
                 for connector in self.connectors:
-                    seen: set[RecordKey] = set()
-                    async with aclosing(_fetch(connector)) as records:
-                        async for record in records:
-                            if record.key.source != connector.source:
-                                raise ValueError(
-                                    f"{record.key} does not belong to Source {connector.source!r}"
-                                )
-                            seen.add(record.key)
-                            try:
-                                await self._process(connector, record, run)
-                            except StageError as error:
-                                await run.fail(record.key, error)
+                    seen = await self._process_all(connector, run)
                     await self._remove_vanished(connector.source, seen, run)
             except BaseException as exc:
                 await run.abort(_describe(exc))
                 raise
             await run.emit(RunFinished(run_id=run.run_id))
         return report
+
+    async def _process_all(self, connector: Connector, run: _Run) -> set[RecordKey]:
+        """Process every Record `connector` yields, `concurrency` at a time; return their keys.
+
+        A Record is fetched only once a slot is free, so a fast Source does not
+        pile up Records ahead of the slow stages, and with one slot the next
+        Record is not even fetched until the one before is done.
+
+        If anything stops the run (a failed fetch, `fail_fast`), the Records
+        still in progress are cancelled, and the run raises the first error.
+        A cancelled Record keeps whatever state it had reached, so the next run
+        takes it up again (a `pending` one is written again in full).
+        """
+        seen: set[RecordKey] = set()
+        slots = asyncio.Semaphore(self.concurrency)
+
+        async def process(record: Record) -> None:
+            try:
+                await self._process(connector, record, run)
+            except StageError as error:
+                await run.fail(record.key, error)
+            finally:
+                slots.release()
+
+        try:
+            async with asyncio.TaskGroup() as tasks, aclosing(_fetch(connector)) as records:
+                while True:
+                    await slots.acquire()
+                    try:
+                        record = await anext(records)
+                    except StopAsyncIteration:
+                        break
+                    if record.key.source != connector.source:
+                        raise ValueError(
+                            f"{record.key} does not belong to Source {connector.source!r}"
+                        )
+                    seen.add(record.key)
+                    tasks.create_task(process(record))
+        except BaseExceptionGroup as group:
+            # A TaskGroup gathers errors into a group; the caller gets the first
+            # one itself, as when Records were processed one at a time.
+            raise group.exceptions[0]  # noqa: B904 (its own __cause__ is kept)
+        return seen
 
     async def _process(self, connector: Connector, record: Record, run: _Run) -> None:
         """Take one Record as far as it needs to go, and say how far it went.
@@ -328,10 +367,14 @@ class _Run:
     run_id: str
     observers: tuple[Observer, ...]
     fail_fast: bool
+    #: Records processed at once each emit events; one event reaches every
+    #: observer before the next one starts, so all of them hear the same order.
+    _emitting: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     async def emit(self, event: PipelineEvent) -> None:
-        for observer in self.observers:
-            await observer.notify(event)
+        async with self._emitting:
+            for observer in self.observers:
+                await observer.notify(event)
 
     async def abort(self, reason: str) -> None:
         """Send `RunFinished` to each recipient on its own, ignoring any that fail.

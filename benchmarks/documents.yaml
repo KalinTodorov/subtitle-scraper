@@ -1,0 +1,12 @@
+# Network-bound: Kenya Documents from the World Bank's Documents & Reports API,
+# each PDF downloaded and read, embedded with the fake embedder.
+#   uv run python benchmarks/concurrency.py benchmarks/documents.yaml 1 4 8
+sources:
+  - type: documents_reports
+    country: Kenya
+    start_date: 2024-01-01
+    max_records: 40
+extractor: {type: pdf}
+chunker: {type: recursive, max_tokens: 200, overlap: 30}
+embedder: {type: fake, dimensions: 256}
+sinks: [{type: memory}]

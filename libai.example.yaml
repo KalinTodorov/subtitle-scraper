@@ -1,5 +1,8 @@
 # Copy to libai.yaml, then:  uv run libai ingest  /  uv run libai search "your query"
 # Secrets never go in this file: write ${VAR} and set VAR in the environment or in .env.
+# Records processed at once (1 = one after another). Above 1, the embedder gets the
+# texts of concurrent Records in one call. Helps when Records wait on a network.
+concurrency: 1
 sources:
   - type: files
     name: local-docs          # the Source name every Record carries

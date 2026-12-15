@@ -1,0 +1,9 @@
+# Local and CPU-bound: generated text files, embedded on this machine.
+#   uv run python benchmarks/concurrency.py benchmarks/notes.yaml 1 2 4 8 --notes 300
+sources:
+  - type: files   # replaced by the generated notes
+    path: .
+extractor: {type: text}
+chunker: {type: recursive, max_tokens: 200, overlap: 30}
+embedder: {type: sentence_transformers, model: intfloat/multilingual-e5-small, batch_size: 32}
+sinks: [{type: memory}]

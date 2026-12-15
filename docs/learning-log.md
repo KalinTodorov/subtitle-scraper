@@ -2,6 +2,27 @@
 
 What each piece of work taught, in a few lines. Decisions themselves live in `docs/adr/`.
 
+## 16: Concurrency per Record, with embedding batched across Records (implemented and drafted by Claude; rewrite it in your own words)
+
+Timings, from `benchmarks/concurrency.py` on this machine (20 logical CPUs, December 2026). Each run starts from empty state, so every Record does the whole job. Opening the components (loading a model, say) is not timed.
+
+| Workload | 1 | 2 | 4 | 8 |
+|---|---|---|---|---|
+| 40 live Kenya Documents (PDF downloads, pypdfium2, fake embedder): `benchmarks/documents.yaml` | 189 s | | 115 s | 113 s |
+| 300 generated notes, multilingual-e5-small on the CPU: `benchmarks/notes.yaml --notes 300` | 45 s, 300 embedder calls | 59 s, 150 calls | 48 s, 75 calls | 48 s, 38 calls |
+| 100 notes, same model, embedding vs `count_tokens` time measured separately | 27.8 s (21.5 embed, 5.6 count) | | 22.9 s (22.5 embed, 7.8 count) | |
+
+What was observed:
+
+- **Concurrency helps where Records wait.** The Documents run spends most of its time downloading PDFs. Four at a time gave 1.6×. Eight did no better, because the rest is serial: `PacedHttpClient` starts one request a second whatever the concurrency (the 40 downloads alone need 40 s), PDFium runs under one lock, and chunking runs on the event loop.
+- **It does not help when the CPU is the bottleneck.** Embedding is about 78% of the notes run. Batching cut the embedder calls from 300 to 38, but the model still does the same work, and a larger batch pads every text to its longest one. On a GPU or a paid API, where each call has a fixed cost, fewer and larger calls should pay off. That was not measured. The spread between runs (45 s against 59 s at concurrency 2) is mostly noise from a busy machine. The 100-note run, measured with less else running, gained about 18%, from chunking one Record while another is embedded.
+- **Batching only happens when callers wait together.** The fake embedder never yields to the event loop, so in the Documents run every Record's texts went alone (39 calls either way). The `BatchingEmbedder` gathers whatever arrives while the previous call runs. A slow embedder gets bigger batches with no timer or size to tune.
+- **Bounded, and in a fixed order.** The semaphore slot is taken before the next Record is fetched, so nothing piles up in memory ahead of the slow stages. A lock in `_Run.emit` makes every observer and the StateStore hear one event order, even though events from different Records now interleave.
+- **The same results was a test, and the test found one difference.** Chunks, vectors, counts and Failed Records match at concurrency 1 and 4. Search ties do not: two identical texts score the same and come back in the order they were written. That order depends on which Record finished first.
+- **Cost of batching: one Record's error can't stay its own by default.** A provider refusing a combined request fails every text in it. The batcher sends each request again on its own after a failed batch, so only the Record whose text was refused fails, with its own error. The cost is the extra calls for the others.
+- **TaskGroup's ExceptionGroup is the wrong shape for callers.** `fail_fast` had promised to raise the StageError itself. The run unwraps the group and raises the first error, which keeps its own `__cause__`.
+- **The components were ready because each had already met threads.** The StateStores and the pgvector Sink lock their connection, the PDF extractors lock their library, and the HTTP client paces itself. None of them needed a change.
+
 ## 15: WDI indicator connector (implemented and drafted by Claude; rewrite it in your own words)
 
 What in the Connector interface helped or got in the way:

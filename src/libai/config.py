@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from libai.chunkers.fixed import FixedSizeChunker, FixedSizeChunkerConfig
@@ -42,6 +42,7 @@ from libai.core import (
     StateStore,
     Tokenizer,
 )
+from libai.embedders.batching import BatchingEmbedder
 from libai.embedders.fake import FakeEmbedder, FakeEmbedderConfig
 from libai.embedders.openai import (
     AzureOpenAIEmbedder,
@@ -234,6 +235,9 @@ class PipelineConfig(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
+    #: How many Records are processed at once. Above 1, the embedder gets the texts
+    #: of concurrent Records together (BatchingEmbedder).
+    concurrency: PositiveInt = 1
     sources: list[Spec] = Field(min_length=1)
     extractor: Spec
     chunker: Spec
@@ -310,8 +314,10 @@ def build_pipeline(config: PipelineConfig | Mapping[str, Any] | Path) -> Pipelin
     return Pipeline(
         connectors=[CONNECTORS.create(spec) for spec in config.sources],
         extractor=EXTRACTORS.create(config.extractor),
+        # The chunker counts with the embedder itself: the batcher only embeds.
         chunker=CHUNKERS.create(config.chunker)(embedder),
-        embedder=embedder,
+        embedder=embedder if config.concurrency == 1 else BatchingEmbedder(embedder),
         sinks=[SINKS.create(spec) for spec in config.sinks],
         state=STATE_STORES.create(config.state),
+        concurrency=config.concurrency,
     )

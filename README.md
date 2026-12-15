@@ -129,6 +129,15 @@ keeps what was ingested, and every run's events, in `libai_record_state` and
 `libai_run_event` (`prefix:` changes the `libai`). It behaves exactly like `type: sqlite`,
 but several machines can share it.
 
+## Concurrency
+
+`concurrency: 4` at the top of the config processes up to four Records at once, and the
+embedder then gets the texts of concurrent Records in one call. The results are the same as
+with the default, `concurrency: 1`. It pays off when Records wait on the network: 40 Kenya
+Documents took 189 s one at a time and 115 s four at a time. It does not when the embedder
+runs on this machine's CPU, which is already busy. `benchmarks/concurrency.py` times a config
+at several levels (see `docs/learning-log.md`).
+
 ## Development
 
 ```sh

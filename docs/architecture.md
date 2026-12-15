@@ -113,6 +113,40 @@ So does an observer that raises. Either way, the run still sends `RunFinished` w
 to each recipient that will take it, and then raises the original error. `libai ingest` exits with
 code 1 when any Record failed.
 
+### Concurrency: Records at once, embedding in batches (ticket 16)
+
+`concurrency: N` at the top of the YAML (default 1) lets a run process up to N Records at
+once. `Pipeline._process_all` takes a slot of an `asyncio.Semaphore(N)` before it asks the
+Connector for the next Record, and processes each Record as a task of an `asyncio.TaskGroup`.
+So a fast Source never runs ahead of the slow stages, and with one slot a run does exactly
+what it did before ticket 16. Removals (step 4) start only once every Record of the Source is
+done, and they still go one by one.
+
+What stays the same at any N:
+
+- **The results.** Each Record goes through the same `_process` with the same checks. Only
+  the order of the Records' events changes, and so the order in which equally scored Chunks
+  come back from the memory Sink.
+- **One order of events for everyone.** `_Run.emit` holds a lock while it hands an event to
+  every recipient, so the StateStore, the RunReport and each observer hear the same order.
+- **Errors.** A Failed Record still does not stop the others. With `fail_fast`, or when a
+  fetch fails, the Records still in progress are cancelled, and the run raises the first
+  error itself, not the `ExceptionGroup` a TaskGroup makes. A cancelled Record keeps the state
+  it had reached, and a `pending` one is written again in full on the next run.
+
+Above 1, `build_pipeline()` wraps the Embedder in a `BatchingEmbedder`
+(`embedders/batching.py`, the Decorator pattern). Concurrent `embed_documents` calls are
+gathered: whatever texts are waiting go to the real embedder in one call, and each caller
+gets back its own vectors. Calls to the real embedder never overlap. Requests that arrive
+during one call go together in the next. If a combined call fails, each request is sent on
+its own, so a refused text fails only its own Record, with the error it would have had
+unbatched. The chunker still counts tokens with the unwrapped Embedder.
+
+The components already took concurrent callers: the StateStores and the pgvector Sink take
+one call at a time (a lock around their connection), PDFium and PyMuPDF run under a lock,
+and `PacedHttpClient` spaces out request starts but lets downloads overlap. Chunking and
+the fake embedder run on the event loop, so they never overlap with each other.
+
 ## Packages and the dependency rule
 
 ```
