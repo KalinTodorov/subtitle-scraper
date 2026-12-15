@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Sequence
 
-from libai.core import EmbedderIdentity
+import pytest
+
+from libai.core import EmbedderIdentity, EmbeddingError
 from libai.embedders.batching import BatchingEmbedder
 from libai.embedders.fake import FakeEmbedder, FakeEmbedderConfig
 
@@ -73,3 +75,13 @@ async def test_requests_arriving_during_a_call_go_together_in_the_next_one() -> 
         await asyncio.gather(first, *later)
 
     assert inner.calls == [["rice harvest"], ["school", "road"]]
+
+
+async def test_closing_the_embedder_fails_the_requests_still_waiting() -> None:
+    embedder = BatchingEmbedder(CountingEmbedder())
+    async with embedder:
+        waiting = asyncio.create_task(embedder.embed_documents(["rice harvest"]))
+        await asyncio.sleep(0.005)  # its call is under way when the embedder closes
+
+    with pytest.raises(EmbeddingError, match="closed"):
+        await waiting

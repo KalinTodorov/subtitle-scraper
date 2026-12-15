@@ -129,6 +129,10 @@ What stays the same at any N:
   come back from the memory Sink.
 - **One order of events for everyone.** `_Run.emit` holds a lock while it hands an event to
   every recipient, so the StateStore, the RunReport and each observer hear the same order.
+  The delivery is shielded from cancellation, and an aborted run's `RunFinished` waits for it:
+  every recipient hears an event, or none does.
+- **A Record yielded twice.** The second copy waits for the first, so the last copy is the one
+  that stays, as it would be one at a time.
 - **Errors.** A Failed Record still does not stop the others. With `fail_fast`, or when a
   fetch fails, the Records still in progress are cancelled, and the run raises the first
   error itself, not the `ExceptionGroup` a TaskGroup makes. A cancelled Record keeps the state
@@ -140,7 +144,10 @@ gathered: whatever texts are waiting go to the real embedder in one call, and ea
 gets back its own vectors. Calls to the real embedder never overlap. Requests that arrive
 during one call go together in the next. If a combined call fails, each request is sent on
 its own, so a refused text fails only its own Record, with the error it would have had
-unbatched. The chunker still counts tokens with the unwrapped Embedder.
+unbatched. That costs at most one call more than no batching: the failed one. Closing the
+embedder while requests wait fails them with `EmbeddingError`, so their Records become Failed
+Records. The chunker still counts tokens with the unwrapped Embedder. The `BatchingEmbedder`
+passes the `EmbedderContract` like any other Embedder.
 
 The components already took concurrent callers: the StateStores and the pgvector Sink take
 one call at a time (a lock around their connection), PDFium and PyMuPDF run under a lock,

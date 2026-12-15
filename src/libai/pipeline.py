@@ -180,6 +180,10 @@ class Pipeline:
         pile up Records ahead of the slow stages, and with one slot the next
         Record is not even fetched until the one before is done.
 
+        A Record yielded again while its first copy is still in progress waits
+        for that copy, so the last copy is the one that stays, as it would one
+        at a time.
+
         If anything stops the run (a failed fetch, `fail_fast`), the Records
         still in progress are cancelled, and the run raises the first error.
         A cancelled Record keeps whatever state it had reached, so the next run
@@ -187,14 +191,15 @@ class Pipeline:
         """
         seen: set[RecordKey] = set()
         slots = asyncio.Semaphore(self.concurrency)
+        latest: dict[RecordKey, asyncio.Task[None]] = {}
 
-        async def process(record: Record) -> None:
+        async def process_in_slot(record: Record, earlier: asyncio.Task[None] | None) -> None:
+            if earlier is not None:
+                await asyncio.wait([earlier])
             try:
                 await self._process(connector, record, run)
             except StageError as error:
                 await run.fail(record.key, error)
-            finally:
-                slots.release()
 
         try:
             async with asyncio.TaskGroup() as tasks, aclosing(_fetch(connector)) as records:
@@ -209,7 +214,10 @@ class Pipeline:
                             f"{record.key} does not belong to Source {connector.source!r}"
                         )
                     seen.add(record.key)
-                    tasks.create_task(process(record))
+                    task = tasks.create_task(process_in_slot(record, latest.get(record.key)))
+                    # Released however the task ends, even cancelled before it started.
+                    task.add_done_callback(lambda _: slots.release())
+                    latest[record.key] = task
         except BaseExceptionGroup as group:
             # A TaskGroup gathers errors into a group; the caller gets the first
             # one itself, as when Records were processed one at a time.
@@ -372,6 +380,15 @@ class _Run:
     _emitting: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     async def emit(self, event: PipelineEvent) -> None:
+        """Hand `event` to every recipient, in turn.
+
+        A Record cancelled while its event is on the way (a sibling failed
+        with `fail_fast`, say) does not stop the delivery halfway: every
+        recipient hears the event, or none does.
+        """
+        await asyncio.shield(self._deliver(event))
+
+    async def _deliver(self, event: PipelineEvent) -> None:
         async with self._emitting:
             for observer in self.observers:
                 await observer.notify(event)
@@ -384,9 +401,10 @@ class _Run:
         others from hearing that the run ended.
         """
         event = RunFinished(run_id=self.run_id, aborted=reason)
-        for observer in self.observers:
-            with suppress(Exception):
-                await observer.notify(event)
+        async with self._emitting:  # after any event still on its way
+            for observer in self.observers:
+                with suppress(Exception):
+                    await observer.notify(event)
 
     async def fail(self, key: RecordKey, error: StageError, *, removing: bool = False) -> None:
         """Report a Failed Record; with `fail_fast`, stop the run by raising `error` again."""

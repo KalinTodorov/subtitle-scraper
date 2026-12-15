@@ -15,6 +15,7 @@ from libai.chunkers.router import ChunkerRouter
 from libai.chunkers.whole import WholeRecordChunker, WholeRecordChunkerConfig
 from libai.connectors.files import FileConnector, FileConnectorConfig
 from libai.core import Chunker, Connector, Embedder, Extractor, Record, Sink, StateStore
+from libai.embedders.batching import BatchingEmbedder
 from libai.embedders.fake import FakeEmbedder, FakeEmbedderConfig
 from libai.embedders.sentence_transformers import (
     SentenceTransformerEmbedder,
@@ -149,6 +150,12 @@ class TestFakeEmbedder(EmbedderContract):
     @pytest.fixture
     def embedder(self) -> Embedder:
         return FakeEmbedder(FakeEmbedderConfig(dimensions=64))
+
+
+class TestBatchingEmbedder(EmbedderContract):
+    @pytest.fixture
+    def embedder(self) -> Embedder:
+        return BatchingEmbedder(FakeEmbedder(FakeEmbedderConfig(dimensions=64)))
 
 
 class TestSentenceTransformerEmbedder(EmbedderContract):
