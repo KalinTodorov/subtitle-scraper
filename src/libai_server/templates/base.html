@@ -35,10 +35,17 @@
     .cut.opens { background: #ddf4ff; color: #0b5cad; }
     .cut.ends { background: #dafbe1; color: #1a7f37; }
     .chunk-text { white-space: pre-wrap; font-size: 13px; }
+    form p { margin: .4rem 0; }
+    label { margin-right: .8rem; }
+    .hint { color: #57606a; font-size: 13px; }
+    .hit { margin-bottom: .8rem; }
+    .score { font-weight: 600; color: #1a7f37; margin-right: .4rem; }
+    .position, .filters { color: #57606a; font-size: 13px; margin-left: .4rem; }
+    .hit .text { margin: .2rem 0 0; white-space: pre-wrap; }
   </style>
 </head>
 <body>
-  <nav><a href="/">Run history</a> · <a href="/records">Records</a></nav>
+  <nav><a href="/">Run history</a> · <a href="/records">Records</a> · <a href="/search">Search</a></nav>
   {% block content %}{% endblock %}
 </body>
 </html>

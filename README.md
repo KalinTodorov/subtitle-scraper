@@ -188,9 +188,12 @@ the stage and the reason. "Records" lists every Record the StateStore knows, and
 Record's page (linked from each row of a run) is the Record inspector: its metadata, its
 Content with Positions and the places it is cut into Chunks, and which Sinks hold it. The
 Content is loaded and extracted again from its Source, so a World Bank Document's page
-downloads its PDF (ADR 0013). The server is a separate package that uses only what `libai`
-exports (ADR 0005); an import-linter contract keeps it that way. The pages load HTMX from
-unpkg.com.
+downloads its PDF (ADR 0013). The Search page answers a query from the vector index: ranked
+Chunks with their score, Position, filter fields and text, narrowed by country, language
+and document type (comma-separated values allow several); each result links to its Record
+in the inspector. A Pipeline that cannot search says so on the page. The server is a
+separate package that uses only what `libai` exports (ADR 0005); an import-linter contract
+keeps it that way. The pages load HTMX from unpkg.com.
 
 ## Development
 

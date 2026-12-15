@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}Search · LibAI{% endblock %}
+{% block content %}
+<h1>Search</h1>
+<form method="get" action="/search">
+  <p>
+    <input type="search" name="q" value="{{ q }}" size="50" autofocus
+           placeholder="travel time to the health post">
+    <button>Search</button>
+  </p>
+  <p>
+    <label>Country <input name="country" value="{{ country }}" placeholder="Kenya"></label>
+    <label>Language <input name="language" value="{{ language }}" placeholder="English"></label>
+    <label>Document type <input name="document_type" value="{{ document_type }}" placeholder="Report"></label>
+    <label>Results <input type="number" name="k" value="{{ k }}" min="1"></label>
+  </p>
+  <p class="hint">A filter allows several values separated by commas; blank allows everything.</p>
+</form>
+{% if error %}
+<p class="failures">{{ error }}</p>
+{% elif q.strip() %}
+{% if not hits %}
+<p>No results{% if country or language or document_type %} for these filters{% endif %}.</p>
+{% else %}
+<p>{{ hits | length }} result{{ "s" if hits | length != 1 }} for <strong>{{ q }}</strong>:</p>
+<ol class="hits">
+  {% for hit in hits %}
+  <li class="hit">
+    <span class="score">{{ "%.3f" | format(hit.score) }}</span>
+    <a href="{{ record_url(hit.chunk.key) }}"><span class="key">{{ hit.chunk.key }}</span></a>
+    <span class="position">{{ hit.chunk.position }}</span>
+    {% set fields = hit.chunk.filters %}
+    {% if fields.country or fields.language or fields.document_type or fields.date %}
+    <span class="filters">{{ [fields.country, fields.language, fields.document_type, fields.date] | select | join(" · ") }}</span>
+    {% endif %}
+    <p class="text">{{ hit.chunk.text }}</p>
+  </li>
+  {% endfor %}
+</ol>
+{% endif %}
+{% endif %}
+{% endblock %}

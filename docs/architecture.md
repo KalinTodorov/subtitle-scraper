@@ -60,7 +60,9 @@ Connector yields a Record whose key names another Source.
 
 `Pipeline.search(query, k, filters)` embeds a query and asks the first `Searchable`
 **Sink** for the nearest **Chunks** among those the `SearchFilters` keep: any of several
-Sources, countries, languages or document types, and a date range.
+Sources, countries, languages or document types, and a date range. A Pipeline with no
+`Searchable` Sink raises `SearchUnavailableError`; the server's search page shows that, or an
+`EmbedderMismatchError`, on the page instead of failing the request.
 
 ### Inspecting one Record (ticket 23, ADR 0013)
 
@@ -203,7 +205,7 @@ libai/
   config.py     composition root: YAML → wired Pipeline          ← the only module naming concrete classes
   cli.py        `libai ingest` / `retry` / `runs` / `search`   ← uses the public API
   testing/      contract test suites, one per Protocol           ← depends on core (and pytest)
-libai_server/   web UI: run history, a live Run view over SSE, the Record inspector ← uses only what `libai` exports (ADR 0005)
+libai_server/   web UI: run history, a live Run view over SSE, the Record inspector, search ← uses only what `libai` exports (ADR 0005)
 ```
 
 **The dependency rule:** dependencies point inward, towards `core`. `core` imports nothing

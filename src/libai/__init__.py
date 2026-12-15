@@ -9,6 +9,7 @@ from libai.core import (
     Chunk,
     ChunksIndexed,
     Content,
+    EmbedderMismatchError,
     Observer,
     PipelineEvent,
     Position,
@@ -21,13 +22,15 @@ from libai.core import (
     RecordState,
     RunFinished,
     RunStarted,
+    SearchFilters,
+    SearchHit,
     Section,
     SinkHolding,
     SkipReason,
     Stage,
     StageStarted,
 )
-from libai.pipeline import Pipeline
+from libai.pipeline import Pipeline, SearchUnavailableError
 from libai.report import RunReport
 
 __all__ = [
@@ -35,6 +38,7 @@ __all__ = [
     "ChunksIndexed",
     "ConfigError",
     "Content",
+    "EmbedderMismatchError",
     "Observer",
     "Pipeline",
     "PipelineEvent",
@@ -49,6 +53,9 @@ __all__ = [
     "RunFinished",
     "RunReport",
     "RunStarted",
+    "SearchFilters",
+    "SearchHit",
+    "SearchUnavailableError",
     "Section",
     "SinkHolding",
     "SkipReason",

@@ -1,4 +1,4 @@
-"""The FastAPI app: run history, the Run view with live updates over SSE, the Record inspector.
+"""The FastAPI app: run history, the live Run view over SSE, the Record inspector, search.
 
 Pages are rendered on the server; HTMX's SSE extension applies the fragments
 the stream sends, each one the row of the Record an event was about plus the
@@ -12,12 +12,20 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from fastapi.templating import Jinja2Templates
 
-from libai import Pipeline, PipelineEvent, RecordKey
+from libai import (
+    EmbedderMismatchError,
+    Pipeline,
+    PipelineEvent,
+    RecordKey,
+    SearchFilters,
+    SearchHit,
+    SearchUnavailableError,
+)
 from libai_server.inspector import cut, record_url
 from libai_server.live import RunInProgress, Runner, RunNotStarted
 from libai_server.view import STAGES, RunView
@@ -49,6 +57,47 @@ def create_app(pipeline: Pipeline) -> FastAPI:
         live_ids = {r.run_id for r in reports if r.run_id and runner.live(r.run_id)}
         return templates.TemplateResponse(
             request, "history.html", {"reports": reports, "live_ids": live_ids}
+        )
+
+    @app.get("/search", response_class=HTMLResponse)
+    async def search(
+        request: Request,
+        q: str = "",
+        k: Annotated[int, Query(ge=1)] = 5,
+        country: str = "",
+        language: str = "",
+        document_type: str = "",
+    ) -> HTMLResponse:
+        """The Chunks nearest a query, narrowed by country, language and document type.
+
+        Each result links to its Record in the inspector. A Pipeline that cannot
+        search (no Searchable Sink, or an index bound to another embedder) says
+        so on the page instead of failing the request.
+        """
+        filters = SearchFilters(
+            countries=_values(country),
+            languages=_values(language),
+            document_types=_values(document_type),
+        )
+        hits: Sequence[SearchHit] = []
+        error: str | None = None
+        if q.strip():
+            try:
+                hits = await pipeline.search(q, k=k, filters=filters)
+            except (SearchUnavailableError, EmbedderMismatchError) as exc:
+                error = str(exc)
+        return templates.TemplateResponse(
+            request,
+            "search.html",
+            {
+                "q": q,
+                "k": k,
+                "country": country,
+                "language": language,
+                "document_type": document_type,
+                "hits": hits,
+                "error": error,
+            },
         )
 
     @app.post("/runs")
@@ -129,6 +178,11 @@ def create_app(pipeline: Pipeline) -> FastAPI:
         return templates.TemplateResponse(request, "record.html", context)
 
     return app
+
+
+def _values(text: str) -> list[str]:
+    """A filter input as the list SearchFilters allows: comma-separated, blank allows all."""
+    return [part.strip() for part in text.split(",") if part.strip()]
 
 
 async def _enumerate_from[T](start: int, items: AsyncIterator[T]) -> AsyncIterator[tuple[int, T]]:

@@ -27,6 +27,15 @@ the same version with `uv version X.Y.Z`, commit, then tag `vX.Y.Z` and push the
 - An optional `Inspectable` Sink Protocol (`chunks(key)`), implemented by the memory,
   pgvector and Neo4j Sinks and checked by `SinkContract`.
 - The Record inspector in `libai_server`: `/records` and one page per Record.
+- The search playground in `libai_server` (`/search`): ranked Chunks with their score,
+  Position and filter fields, narrowed by country, language and document type, each linked
+  to its Record in the inspector.
+- `SearchFilters`, `SearchHit` and `EmbedderMismatchError` are exported from `libai`.
+
+### Changed
+
+- `Pipeline.search()` on a Pipeline with no Searchable Sink raises `SearchUnavailableError`
+  (exported from `libai`) instead of `TypeError`.
 
 ## [0.1.0] - 2026-12-15
 

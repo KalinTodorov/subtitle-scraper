@@ -63,6 +63,10 @@ from libai.core.errors import STAGE_ERRORS
 from libai.report import RunReport
 
 
+class SearchUnavailableError(RuntimeError):
+    """This Pipeline cannot search: none of its Sinks is Searchable (a vector index)."""
+
+
 class Pipeline:
     """Wires one component per stage and runs Records through them.
 
@@ -455,7 +459,9 @@ class Pipeline:
         for sink in self.sinks:
             if isinstance(sink, Searchable):
                 return sink
-        raise TypeError("None of the configured Sinks supports search")
+        raise SearchUnavailableError(
+            "This Pipeline cannot search: none of the configured Sinks supports search"
+        )
 
     # -- sync entry points (ADR 0001) ------------------------------------------
 
