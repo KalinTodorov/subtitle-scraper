@@ -45,9 +45,13 @@ class _Event(Frozen):
 
 
 class RunStarted(_Event):
-    """The first event of every run: its `run_id` names the run from here on."""
+    """The first event of every run: its `run_id` names the run from here on.
+
+    `retry_of` names the earlier run whose Failed Records this run retries.
+    """
 
     type: Literal["run_started"] = "run_started"
+    retry_of: str | None = None
 
 
 class RecordSkipped(_Event):

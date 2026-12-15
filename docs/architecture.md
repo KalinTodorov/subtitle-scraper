@@ -80,7 +80,7 @@ the run's id and when it happened:
 
 | Event | When |
 |---|---|
-| `RunStarted` | first, once per run |
+| `RunStarted` | first, once per run; `retry_of` names the run a retry retries |
 | `RecordSkipped` | step 1 (`reason: fingerprint`) or step 2 (`reason: same_content`) |
 | `ChunksIndexed` | step 3 finished: every Sink holds the Record's new Chunks |
 | `RecordRemoved` | step 4 finished for one Record |
@@ -112,6 +112,22 @@ always stop a run, because they are not about one Record:
 So does an observer that raises. Either way, the run still sends `RunFinished` with `aborted` set,
 to each recipient that will take it, and then raises the original error. `libai ingest` exits with
 code 1 when any Record failed.
+
+### Retrying Failed Records (ticket 17)
+
+`Pipeline.retry(run_id)` (`libai retry [RUN_ID]`, the latest run by default) runs again only
+the Failed Records of one run. It reads them from that run's `RecordFailed` events (ADR 0007),
+so no Record status or extra table is needed. It fetches again from only the Sources those
+Records came from, because a Connector can only list its Source, not look up one Record. Of what
+the fetch yields, it processes only the Failed Records, through the same steps as `run()`. Its
+removal step removes only a Failed Record that the fetch no longer yields. Every other Record,
+changed or gone, waits for the next full run.
+
+A retry is an Ingestion Run of its own: it gets its own id and events, and its `RunStarted`
+carries `retry_of`. So a Record that still fails can be retried from the retry, and `libai runs`
+shows which run each retry retried. Retrying the same run twice is safe. A Record ingested by
+the first retry is skipped by its Fingerprint, or else replaced whole in every Sink, so no Sink
+ends up holding it twice.
 
 ### Concurrency: Records at once, embedding in batches (ticket 16)
 
@@ -165,7 +181,7 @@ libai/
   report.py     RunReport: an observer summing up a run          ← depends on core only
   http.py       PacedHttpClient: paced, retried GETs              ← depends on core only; shared by the World Bank components
   config.py     composition root: YAML → wired Pipeline          ← the only module naming concrete classes
-  cli.py        `libai ingest` / `runs` / `search`               ← uses the public API
+  cli.py        `libai ingest` / `retry` / `runs` / `search`             ← uses the public API
   testing/      contract test suites, one per Protocol           ← depends on core (and pytest)
 ```
 
@@ -197,7 +213,7 @@ an earlier stage produced.
 
 One `typing.Protocol` per stage. They are structural: any class with the right async methods
 qualifies, without inheriting from anything. Every method is `async` (ADR 0001); the
-Pipeline offers `run_sync()`, `runs_sync()` and `search_sync()` for callers without an event loop.
+Pipeline offers `run_sync()`, `retry_sync()`, `runs_sync()` and `search_sync()` for callers without an event loop.
 
 | Protocol | Role | Skeleton implementation |
 |---|---|---|

@@ -157,20 +157,61 @@ class Pipeline:
         cancellation), it still sends `RunFinished` with `aborted` set, to every
         recipient that will take it, and then raises the original error.
         """
+        async with self._opened():
+            return await self._run(observers, fail_fast)
+
+    async def retry(
+        self, run_id: str, *, observers: Sequence[Observer] = (), fail_fast: bool = False
+    ) -> RunReport:
+        """Run again only the Failed Records of the Ingestion Run `run_id`.
+
+        The retry is an Ingestion Run of its own, kept like any other, whose
+        `RunStarted` names `run_id` as `retry_of`. Only the Sources a Failed
+        Record came from are fetched again, and of what they yield only those
+        Records are processed, exactly as `run()` would (ADR 0007). A Failed
+        Record the fetch no longer yields is removed, if the StateStore still
+        knows it. Every other Record waits for the next full run.
+
+        Retrying is safe to repeat: a Record that has since been ingested is
+        skipped by its Fingerprint, or else replaced whole in every Sink.
+
+        Raises ValueError if the StateStore kept no run `run_id`, or if a
+        Failed Record's Source has no Connector in this Pipeline.
+        """
+        async with self._opened():
+            events = await self.state.events(run_id)
+            if not events:
+                raise ValueError(f"No Ingestion Run {run_id!r} was kept")
+            failed = frozenset(f.key for f in RunReport.from_events(events).failed)
+            unknown = {key.source for key in failed} - {c.source for c in self.connectors}
+            if unknown:
+                raise ValueError(f"No Connector for the Source(s) {sorted(unknown)}")
+            return await self._run(observers, fail_fast, only=failed, retry_of=run_id)
+
+    async def _run(
+        self,
+        observers: Sequence[Observer],
+        fail_fast: bool,
+        *,
+        only: frozenset[RecordKey] | None = None,
+        retry_of: str | None = None,
+    ) -> RunReport:
+        """One Ingestion Run over every Record, or over the Records in `only`."""
         report = RunReport()
         # The StateStore keeps each event before any observer hears of it.
         recipients: tuple[Observer, ...] = (_EventLog(self.state), report, *observers)
-        run = _Run(run_id=uuid4().hex, observers=recipients, fail_fast=fail_fast)
-        async with self._opened():
-            try:
-                await run.emit(RunStarted(run_id=run.run_id))
-                for connector in self.connectors:
-                    seen = await self._process_all(connector, run)
-                    await self._remove_vanished(connector.source, seen, run)
-            except BaseException as exc:
-                await run.abort(_describe(exc))
-                raise
-            await run.emit(RunFinished(run_id=run.run_id))
+        run = _Run(run_id=uuid4().hex, observers=recipients, fail_fast=fail_fast, only=only)
+        try:
+            await run.emit(RunStarted(run_id=run.run_id, retry_of=retry_of))
+            for connector in self.connectors:
+                if only is not None and not any(k.source == connector.source for k in only):
+                    continue
+                seen = await self._process_all(connector, run)
+                await self._remove_vanished(connector.source, seen, run)
+        except BaseException as exc:
+            await run.abort(_describe(exc))
+            raise
+        await run.emit(RunFinished(run_id=run.run_id))
         return report
 
     async def _process_all(self, connector: Connector, run: _Run) -> set[RecordKey]:
@@ -213,6 +254,9 @@ class Pipeline:
                         raise ValueError(
                             f"{record.key} does not belong to Source {connector.source!r}"
                         )
+                    if not run.wants(record.key):
+                        slots.release()
+                        continue
                     seen.add(record.key)
                     task = tasks.create_task(process_in_slot(record, latest.get(record.key)))
                     # Released however the task ends, even cancelled before it started.
@@ -299,7 +343,7 @@ class Pipeline:
         Sink fails, the StateStore still knows it and the next run retries.
         """
         for key in await self.state.keys(source):
-            if key in seen:
+            if key in seen or not run.wants(key):
                 continue
             try:
                 for sink in self.sinks:
@@ -350,6 +394,12 @@ class Pipeline:
         """`run()` for callers without an event loop."""
         return asyncio.run(self.run(observers=observers, fail_fast=fail_fast))
 
+    def retry_sync(
+        self, run_id: str, *, observers: Sequence[Observer] = (), fail_fast: bool = False
+    ) -> RunReport:
+        """`retry()` for callers without an event loop."""
+        return asyncio.run(self.retry(run_id, observers=observers, fail_fast=fail_fast))
+
     def runs_sync(self) -> Sequence[RunReport]:
         """`runs()` for callers without an event loop."""
         return asyncio.run(self.runs())
@@ -375,9 +425,15 @@ class _Run:
     run_id: str
     observers: tuple[Observer, ...]
     fail_fast: bool
+    #: The only Records this run processes or removes; None for every Record.
+    only: frozenset[RecordKey] | None = None
     #: Records processed at once each emit events; one event reaches every
     #: observer before the next one starts, so all of them hear the same order.
     _emitting: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    def wants(self, key: RecordKey) -> bool:
+        """Whether this run processes (or removes) the Record `key`."""
+        return self.only is None or key in self.only
 
     async def emit(self, event: PipelineEvent) -> None:
         """Hand `event` to every recipient, in turn.

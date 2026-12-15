@@ -9,6 +9,7 @@ reports, indicators, files, databases) into traceable, retrievable Chunks for RA
 uv sync
 cp libai.example.yaml libai.yaml
 uv run libai ingest     # exits 1 if any Record failed; --fail-fast stops at the first
+uv run libai retry      # only the latest run's Failed Records again (or: libai retry RUN_ID)
 uv run libai runs       # past Ingestion Runs, oldest first
 uv run libai search "travel time to the health post"
 ```

@@ -32,6 +32,7 @@ class RunReport:
     def __init__(self) -> None:
         self.run_id: str | None = None
         self.started_at: datetime | None = None
+        self.retry_of: str | None = None  # the run whose Failed Records this one retried
         self.finished_at: datetime | None = None
         self.aborted: str | None = None  # why the run stopped early, if it did
         self.skipped = 0  # Records left alone because their Fingerprint had not changed
@@ -57,6 +58,7 @@ class RunReport:
         match event:
             case RunStarted():
                 self.run_id, self.started_at = event.run_id, event.at
+                self.retry_of = event.retry_of
             case RecordSkipped(reason=SkipReason.FINGERPRINT):
                 self.skipped += 1
             case RecordSkipped(reason=SkipReason.SAME_CONTENT):
