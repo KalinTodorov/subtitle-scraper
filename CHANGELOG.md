@@ -11,6 +11,15 @@ the same version with `uv version X.Y.Z`, commit, then tag `vX.Y.Z` and push the
 
 ## [Unreleased]
 
+### Added
+
+- A `StageStarted` event: a Record entering each stage, before its outcome. It is kept in
+  the StateStore like every other event.
+- The pipeline events, `RecordKey`, `Stage`, `SkipReason`, `StageError` and `Observer` are
+  exported from `libai` itself.
+- `libai_server` (the `server` extra, `libai-server -c libai.yaml`): run history with each
+  run's Failed Records, and a Run view that follows a run started from it live over SSE.
+
 ## [0.1.0] - 2026-12-15
 
 The first release.

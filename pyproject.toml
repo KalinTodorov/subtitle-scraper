@@ -30,14 +30,19 @@ openai = ["httpx>=0.27"]
 worldbank = ["httpx>=0.27", "metadataschemas>=0.2"]
 # The `neo4j` sink: the graph of Records, Countries, Projects, Topics and Reports.
 neo4j = ["neo4j>=5.20"]
+# The `libai_server` package: the web UI (FastAPI, HTMX pages, SSE), outside the library (ADR 0005).
+server = ["fastapi>=0.135", "jinja2>=3.1", "uvicorn>=0.30"]
 
 [project.scripts]
 libai = "libai.cli:main"
+libai-server = "libai_server.__main__:main"
 
 [dependency-groups]
 dev = [
+    "fastapi>=0.135",
     "httpx>=0.27",
     "import-linter>=2.1",
+    "jinja2>=3.1",
     "metadataschemas>=0.2",
     "mypy>=1.11",
     "neo4j>=5.20",
@@ -52,6 +57,7 @@ dev = [
     # Comes with sentence-transformers; named here only so [tool.uv.sources] can pick its index.
     "torch>=2.4",
     "types-pyyaml>=6.0",
+    "uvicorn>=0.30",
 ]
 
 [[tool.uv.index]]
@@ -67,6 +73,10 @@ torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+# The library, and the server that uses it (its dependencies come with the `server` extra).
+packages = ["src/libai", "src/libai_server"]
 
 [tool.hatch.build.targets.sdist]
 # The library and its tests, not the issue tracker, benchmarks or design notes.
@@ -104,7 +114,37 @@ markers = [
 ]
 
 [tool.importlinter]
-root_package = "libai"
+root_packages = ["libai", "libai_server"]
+
+[[tool.importlinter.contracts]]
+name = "the library knows nothing of the server"
+type = "forbidden"
+source_modules = ["libai"]
+forbidden_modules = ["libai_server"]
+
+[[tool.importlinter.contracts]]
+# ADR 0005: what the server needs and the public API lacks is added to the public API.
+name = "the server uses only the library's public API (the libai package itself)"
+type = "forbidden"
+source_modules = ["libai_server"]
+forbidden_modules = [
+    "libai.core",
+    "libai.config",
+    "libai.pipeline",
+    "libai.report",
+    "libai.cli",
+    "libai.connectors",
+    "libai.extractors",
+    "libai.chunkers",
+    "libai.embedders",
+    "libai.sinks",
+    "libai.state",
+    "libai.http",
+    "libai.mentions",
+    "libai.evaluation",
+    "libai.testing",
+]
+allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
 name = "core imports nothing else from libai"

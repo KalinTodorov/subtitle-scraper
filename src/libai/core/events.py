@@ -54,6 +54,18 @@ class RunStarted(_Event):
     retry_of: str | None = None
 
 
+class StageStarted(_Event):
+    """A Record entering one stage. Its outcome follows: indexed, skipped or failed.
+
+    A Record skipped by its Fingerprint enters no stage. One that fails stops in
+    the stage it last entered, which its `RecordFailed` names too.
+    """
+
+    type: Literal["stage_started"] = "stage_started"
+    key: RecordKey
+    stage: Stage
+
+
 class RecordSkipped(_Event):
     """A Record that needed no chunking or embedding this run."""
 
@@ -99,7 +111,13 @@ class RunFinished(_Event):
 
 
 PipelineEvent = Annotated[
-    RunStarted | RecordSkipped | ChunksIndexed | RecordRemoved | RecordFailed | RunFinished,
+    RunStarted
+    | StageStarted
+    | RecordSkipped
+    | ChunksIndexed
+    | RecordRemoved
+    | RecordFailed
+    | RunFinished,
     Field(discriminator="type"),
 ]
 

@@ -21,6 +21,7 @@ from libai.core.events import (
     RunStarted,
     SkipReason,
     Stage,
+    StageStarted,
 )
 from libai.core.models import (
     SECTION_JOINER,
@@ -97,6 +98,7 @@ __all__ = [
     "SkipReason",
     "Stage",
     "StageError",
+    "StageStarted",
     "StateStore",
     "Tokenizer",
     "open_components",

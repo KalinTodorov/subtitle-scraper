@@ -1,0 +1,29 @@
+{% macro run_status(report, live) -%}
+{% if live %}<span class="status running">running</span>
+{%- elif report.aborted %}<span class="status stopped">stopped: {{ report.aborted }}</span>
+{%- elif report.finished %}<span class="status finished">finished</span>
+{%- else %}<span class="status unfinished">unfinished (its process ended mid-run)</span>
+{%- endif %}
+{%- endmacro %}
+
+{% macro counts(report) -%}
+{{ report.records }} records: {{ report.ingested }} ingested, {{ report.skipped }} skipped,
+{{ report.same_content }} with the same content, {{ report.removed }} removed,
+{{ report.failed | length }} failed; {{ report.chunks }} chunks written
+{%- endmacro %}
+
+{% macro summary(view, live, oob=False) -%}
+<p id="summary"{% if oob %} hx-swap-oob="true"{% endif %}>
+  {{ run_status(view.report, live) }}. {{ counts(view.report) }}.
+</p>
+{%- endmacro %}
+
+{% macro record_row(row, oob=False) -%}
+<div class="record {{ row.outcome }}" id="{{ row.dom_id }}"{% if oob %} hx-swap-oob="true"{% endif %}>
+  <span class="key">{{ row.key }}</span>
+  <span class="stages">
+    {%- for stage in stages %}<span class="stage {{ row.stage_state(stage) }}">{{ stage }}</span>{% endfor -%}
+  </span>
+  <span class="outcome">{{ row.label }}</span>
+<!-- /record --></div>
+{%- endmacro %}

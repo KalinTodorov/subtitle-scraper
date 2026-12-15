@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>{% block title %}LibAI{% endblock %}</title>
+  <script src="https://unpkg.com/htmx.org@2.0.4"></script>
+  <script src="https://unpkg.com/htmx-ext-sse@2.2.2/sse.js"></script>
+  <style>
+    body { font: 15px/1.45 system-ui, sans-serif; margin: 2rem auto; max-width: 70rem; padding: 0 1rem; color: #1f2328; }
+    a { color: #0b5cad; }
+    code, .key { font-family: ui-monospace, monospace; font-size: 13px; }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { text-align: left; padding: .4rem .6rem; border-bottom: 1px solid #d8dee4; vertical-align: top; }
+    .status { font-weight: 600; }
+    .status.running { color: #0b5cad; }
+    .status.stopped, .status.unfinished { color: #b35900; }
+    .failures { margin: .3rem 0 0; padding-left: 1.1rem; color: #a40e26; }
+    .record { display: grid; grid-template-columns: 22rem 1fr 22rem; gap: .8rem; align-items: center;
+              padding: .35rem .5rem; border-bottom: 1px solid #eaeef2; }
+    .stages { display: flex; gap: .25rem; }
+    .stage { font-size: 12px; padding: .1rem .4rem; border-radius: .3rem; background: #f0f2f4; color: #8c959f; }
+    .stage.done { background: #dafbe1; color: #1a7f37; }
+    .stage.current { background: #ddf4ff; color: #0b5cad; font-weight: 600; }
+    .record.skipped { color: #8c959f; background: #f6f8fa; }
+    .record.failed { background: #ffebe9; }
+    .record.failed .stage.current { background: #ffcecb; color: #a40e26; }
+    .record.failed .outcome { color: #a40e26; }
+    .record.removed { color: #8c959f; text-decoration: line-through; }
+  </style>
+</head>
+<body>
+  <nav><a href="/">Run history</a></nav>
+  {% block content %}{% endblock %}
+</body>
+</html>

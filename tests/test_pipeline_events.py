@@ -15,6 +15,7 @@ from libai.core import (
     RunFinished,
     RunStarted,
     Stage,
+    StageStarted,
 )
 
 
@@ -133,3 +134,43 @@ async def test_the_events_of_a_kept_run_can_be_listed(tmp_path: Path) -> None:
     events = await Run(files(folder), state).pipeline.events(report.run_id)
 
     assert list(events) == recorder.events
+
+
+async def test_each_record_reports_the_stages_it_enters_before_its_outcome(
+    tmp_path: Path,
+) -> None:
+    folder = folder_with_a_corrupt_file(tmp_path)
+    recorder = Recorder()
+
+    await Run(files(folder), tmp_path / "state.db").pipeline.run(observers=[recorder])
+
+    def story(source_id: str) -> list[str]:
+        return [
+            f"{type(e).__name__}:{getattr(e, 'stage', '')}"
+            for e in recorder.events
+            if getattr(e, "key", None) is not None and e.key.source_id == source_id  # type: ignore[union-attr]
+        ]
+
+    assert story("rice.txt") == [
+        "StageStarted:connector",
+        "StageStarted:extraction",
+        "StageStarted:chunking",
+        "StageStarted:embedding",
+        "StageStarted:sink",
+        "ChunksIndexed:",
+    ]
+    assert story("corrupt.txt") == [
+        "StageStarted:connector",
+        "StageStarted:extraction",
+        "RecordFailed:extraction",
+    ]
+
+
+async def test_a_skipped_record_enters_no_stage(tmp_path: Path) -> None:
+    folder, state = folder_with_two_files(tmp_path), tmp_path / "state.db"
+    await Run(files(folder), state).pipeline.run()
+    recorder = Recorder()
+
+    await Run(files(folder), state).pipeline.run(observers=[recorder])
+
+    assert not [e for e in recorder.events if isinstance(e, StageStarted)]

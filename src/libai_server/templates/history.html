@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% from "_macros.html" import run_status, counts %}
+{% block title %}Run history · LibAI{% endblock %}
+{% block content %}
+<h1>Ingestion Runs</h1>
+<form method="post" action="/runs">
+  <button{% if live %} disabled{% endif %}>Start an Ingestion Run</button>
+</form>
+{% if not reports %}
+<p>No Ingestion Run was kept yet.</p>
+{% else %}
+<table>
+  <thead><tr><th>Run</th><th>Started</th><th>Status</th><th>Records</th></tr></thead>
+  <tbody>
+  {% for report in reports %}
+    <tr>
+      <td><a href="/runs/{{ report.run_id }}"><code>{{ report.run_id }}</code></a>
+        {% if report.retry_of %}<br>retry of <a href="/runs/{{ report.retry_of }}"><code>{{ report.retry_of }}</code></a>{% endif %}</td>
+      <td>{{ report.started_at.strftime("%Y-%m-%d %H:%M:%S") if report.started_at else "" }}</td>
+      <td>{{ run_status(report, report.run_id in live) }}</td>
+      <td>{{ counts(report) }}
+        {% if report.failed %}
+        <ul class="failures">
+          {% for failure in report.failed %}
+          <li><span class="key">{{ failure.key }}</span> at {{ failure.stage }}{% if failure.removing %} while removing it{% endif %}: {{ failure.reason }}</li>
+          {% endfor %}
+        </ul>
+        {% endif %}
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% endblock %}

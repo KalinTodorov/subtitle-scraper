@@ -52,6 +52,7 @@ from libai.core import (
     SkipReason,
     Stage,
     StageError,
+    StageStarted,
     StateStore,
     open_components,
 )
@@ -300,8 +301,14 @@ class Pipeline:
             )
             return
 
-        payload = await _in_stage(Stage.CONNECTOR, connector.load(record))
-        content = await _in_stage(Stage.EXTRACTION, self.extractor.extract(record, payload))
+        async def enter(stage: Stage) -> Stage:
+            await run.emit(StageStarted(run_id=run.run_id, key=record.key, stage=stage))
+            return stage
+
+        payload = await _in_stage(await enter(Stage.CONNECTOR), connector.load(record))
+        content = await _in_stage(
+            await enter(Stage.EXTRACTION), self.extractor.extract(record, payload)
+        )
         content_hash = content.content_hash()
         if known is not None and known.content_hash == content_hash:
             await self.state.put(known.model_copy(update={"fingerprint": record.fingerprint}))
@@ -310,9 +317,10 @@ class Pipeline:
             )
             return
 
-        chunks = await _in_stage(Stage.CHUNKING, _chunk(self.chunker, record, content))
+        chunks = await _in_stage(await enter(Stage.CHUNKING), _chunk(self.chunker, record, content))
         vectors = await _in_stage(
-            Stage.EMBEDDING, self.embedder.embed_documents([chunk.text for chunk in chunks])
+            await enter(Stage.EMBEDDING),
+            self.embedder.embed_documents([chunk.text for chunk in chunks]),
         )
         identity = self.embedder.identity
         try:
@@ -331,6 +339,7 @@ class Pipeline:
         # Pending before any Sink is written: if one fails, the next run neither
         # trusts the old Content Hash nor loses track of a Record to remove.
         await self.state.put(state)
+        await enter(Stage.SINK)
         for sink in self.sinks:
             await _in_stage(Stage.SINK, _write(sink, record, embedded))
         # Only after every Sink accepted the Record is it done (ADR 0004).

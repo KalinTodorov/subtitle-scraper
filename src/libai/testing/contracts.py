@@ -59,6 +59,7 @@ from libai.core import (
     Sink,
     SkipReason,
     Stage,
+    StageStarted,
     StateStore,
 )
 
@@ -831,6 +832,7 @@ def _run_events(run_id: str) -> list[PipelineEvent]:
     at = datetime(2026, 1, 1, 12, 30, 15, 123456, tzinfo=UTC)
     return [
         RunStarted(run_id=run_id, at=at),
+        StageStarted(run_id=run_id, at=at, key=key, stage=Stage.EMBEDDING),
         RecordSkipped(run_id=run_id, at=at, key=key, reason=SkipReason.SAME_CONTENT),
         ChunksIndexed(run_id=run_id, at=at, key=key, chunks=3),
         RecordFailed(run_id=run_id, at=at, key=key, stage=Stage.SINK, reason="down", removing=True),

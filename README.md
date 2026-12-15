@@ -172,6 +172,22 @@ of its Chunks).
 chunker and asks the same 26 questions of each index. The findings are in
 `docs/learning-log.md`.
 
+## Web UI
+
+`pip install libai[server]`, then
+
+```sh
+uv run libai-server -c libai.yaml   # http://127.0.0.1:8000 (--host, --port)
+```
+
+lists every Ingestion Run the StateStore kept, newest first, with its counts and its
+Failed Records. "Start an Ingestion Run" runs the configured Pipeline in the server
+process (one run at a time), and its page follows each Record through the stages as it
+happens, over server-sent events: skipped Records greyed out, Failed Records in red with
+the stage and the reason. The server is a separate package that uses only what `libai`
+exports (ADR 0005); an import-linter contract keeps it that way. The pages load HTMX from
+unpkg.com.
+
 ## Development
 
 ```sh
