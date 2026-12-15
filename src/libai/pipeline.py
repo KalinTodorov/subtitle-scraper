@@ -477,6 +477,10 @@ class Pipeline:
         """`events()` for callers without an event loop."""
         return asyncio.run(self.events(run_id))
 
+    def record_keys_sync(self) -> Sequence[RecordKey]:
+        """`record_keys()` for callers without an event loop."""
+        return asyncio.run(self.record_keys())
+
     def inspect_sync(self, key: RecordKey) -> RecordInspection | None:
         """`inspect()` for callers without an event loop."""
         return asyncio.run(self.inspect(key))
@@ -569,9 +573,18 @@ class _CannotDerive(Exception):
 
 
 async def _holding(sink: Sink, key: RecordKey) -> SinkHolding:
-    """What `sink` says it holds for `key`, if it can say."""
-    chunks = tuple(await sink.chunks(key)) if isinstance(sink, Inspectable) else None
-    return SinkHolding(sink=type(sink).__name__, chunks=chunks)
+    """What `sink` says it holds for `key`, if it can say.
+
+    A Sink that fails to answer is shown as unable to, with the reason, so one
+    unreachable store does not hide what the others and the Record show.
+    """
+    name = type(sink).__name__
+    if not isinstance(sink, Inspectable):
+        return SinkHolding(sink=name, chunks=None)
+    try:
+        return SinkHolding(sink=name, chunks=tuple(await sink.chunks(key)))
+    except Exception as exc:
+        return SinkHolding(sink=name, chunks=None, problem=_describe(exc))
 
 
 async def _in_stage[T](stage: Stage, step: Awaitable[T]) -> T:

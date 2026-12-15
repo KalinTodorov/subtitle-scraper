@@ -14,8 +14,7 @@
 
 <h2>Metadata</h2>
 {% if record is none %}
-<p class="notice">The StateStore kept this Record before it kept Records themselves: its metadata
-is shown once an Ingestion Run fetches it again.</p>
+<p class="notice">No metadata: {{ inspection.problem }}</p>
 {% else %}
 <table>
   <tr><th>MIME type</th><td>{{ record.mime_type }}</td></tr>
@@ -33,9 +32,12 @@ is shown once an Ingestion Run fetches it again.</p>
   <tbody>
   {% for holding in inspection.sinks %}
     <tr><td>{{ holding.sink }}</td>
-      <td>{% if holding.chunks is none %}cannot tell: this Sink cannot list what it holds
+      {% set in_step = inspection.in_step(holding) %}
+      <td>{% if holding.problem %}cannot tell: {{ holding.problem }}
+        {%- elif holding.chunks is none %}cannot tell: this Sink cannot list what it holds
         {%- else %}{{ holding.chunks | length }} Chunk{{ "" if holding.chunks | length == 1 else "s" }}
-          {%- if inspection.content is not none %}{% if holding.chunks == inspection.chunks %}, the same as the Content is cut today{% else %}, not the same as the Content is cut today{% endif %}{% endif %}
+          {%- if in_step is true %}, the same as the Content is cut today
+          {%- elif in_step is false %}, not the same as the Content is cut today{% endif %}
         {%- endif %}</td></tr>
   {% endfor %}
   </tbody>

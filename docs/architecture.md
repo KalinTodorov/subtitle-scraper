@@ -71,7 +71,8 @@ Record the StateStore knows. `Pipeline.inspect(key)` returns a `RecordInspection
 Record, the Content and Chunks worked out again through the Record's Connector and the configured
 Extractor and Chunker (nothing is embedded or written), `content_changed` against the stored
 Content Hash, and a `SinkHolding` per Sink with the Chunks it holds, or None if the Sink is not
-`Inspectable`. If the Content cannot be worked out (no stored Record, no Connector for its Source,
+`Inspectable` or fails to answer (with its `problem`); `in_step(holding)` says whether a Sink
+holds exactly today's Chunks. If the Content cannot be worked out (no stored Record, no Connector for its Source,
 a stage failing), `problem` says why and the rest is still there. The server's Record inspector
 shows it, with each Chunk's start and end marked in the Content by character offset.
 
@@ -235,7 +236,7 @@ an earlier stage produced.
 
 One `typing.Protocol` per stage. They are structural: any class with the right async methods
 qualifies, without inheriting from anything. Every method is `async` (ADR 0001); the
-Pipeline offers `run_sync()`, `retry_sync()`, `runs_sync()`, `inspect_sync()` and `search_sync()` for callers without an event loop.
+Pipeline offers `run_sync()`, `retry_sync()`, `runs_sync()`, `events_sync()`, `record_keys_sync()`, `inspect_sync()` and `search_sync()` for callers without an event loop.
 
 | Protocol | Role | Skeleton implementation |
 |---|---|---|

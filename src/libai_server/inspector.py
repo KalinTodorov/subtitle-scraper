@@ -61,12 +61,12 @@ def _cut_section(section: Section, chunks: Sequence[Chunk]) -> CutSection:
     # Ends before starts at one offset; then by ordinal, so overlaps read in order.
     marks.sort(key=lambda mark: (mark[0], mark[1].opens, mark[1].ordinal))
     pieces: list[Piece] = []
-    done = start
+    written_to = start  # the offset up to which the section's text is in `pieces`
     for offset, mark in marks:
-        if offset > done:
-            pieces.append(section.text[done - start : offset - start])
-            done = offset
+        if offset > written_to:
+            pieces.append(section.text[written_to - start : offset - start])
+            written_to = offset
         pieces.append(mark)
-    if done < end:
-        pieces.append(section.text[done - start :])
+    if written_to < end:
+        pieces.append(section.text[written_to - start :])
     return CutSection(section, tuple(pieces))

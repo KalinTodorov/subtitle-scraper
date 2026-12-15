@@ -253,6 +253,8 @@ class SinkHolding(Frozen):
     sink: str
     #: The Chunks it holds, in ordinal order; None if the Sink cannot list them.
     chunks: tuple[Chunk, ...] | None
+    #: Why the Sink could not say, if it tried and failed (its store is down, say).
+    problem: str | None = None
 
 
 class RecordInspection(Frozen):
@@ -286,3 +288,12 @@ class RecordInspection(Frozen):
         if self.content is None:
             return None
         return self.content.content_hash() != self.state.content_hash
+
+    def in_step(self, holding: SinkHolding) -> bool | None:
+        """Whether a Sink holds exactly the Chunks the Content is cut into today.
+
+        None when either side is unknown: no Content, or a Sink that cannot say.
+        """
+        if self.content is None or holding.chunks is None:
+            return None
+        return holding.chunks == self.chunks

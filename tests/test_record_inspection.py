@@ -10,7 +10,7 @@ from pathlib import Path
 from test_pipeline_skip import Run, files, folder_with_two_files
 
 from libai import RecordKey
-from libai.core import EmbeddedChunk
+from libai.core import Chunk, EmbeddedChunk
 
 ROADS = RecordKey(source="files", source_id="roads.txt")
 
@@ -120,3 +120,27 @@ async def test_record_keys_lists_every_record_the_state_store_knows(tmp_path: Pa
     keys = await Run(files(folder), state).pipeline.record_keys()
 
     assert [key.source_id for key in keys] == ["rice.txt", "roads.txt"]
+
+
+class BrokenSink(BlindSink):
+    """A Sink whose store is down when asked what it holds."""
+
+    async def chunks(self, key: RecordKey) -> Sequence[Chunk]:
+        raise ConnectionError("the index is unreachable")
+
+
+async def test_a_sink_failing_to_say_what_it_holds_does_not_hide_the_rest(
+    tmp_path: Path,
+) -> None:
+    folder, state = folder_with_two_files(tmp_path), tmp_path / "state.db"
+    run = Run(files(folder), state)
+    run.pipeline.sinks = (*run.pipeline.sinks, BrokenSink())
+    await run.pipeline.run()
+
+    inspection = await run.pipeline.inspect(ROADS)
+
+    assert inspection is not None and inspection.content is not None
+    memory, broken = inspection.sinks
+    assert inspection.in_step(memory) is True
+    assert broken.chunks is None and inspection.in_step(broken) is None
+    assert broken.problem is not None and "the index is unreachable" in broken.problem
