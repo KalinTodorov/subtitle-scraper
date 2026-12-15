@@ -19,7 +19,7 @@ import yaml
 from libai import ConfigError, Connector, Pipeline, build_connector
 
 #: Settings that would make a narrowed Connector another Source, or another kind of one.
-FIXED = ("type", "name")
+UNCHANGEABLE = ("type", "name")
 
 
 class RunRequestError(ValueError):
@@ -65,7 +65,7 @@ def _narrowed(name: str, section: Mapping[str, Any], text: str) -> Connector:
         raise RunRequestError(f"Source {name}: settings are not YAML: {exc}") from exc
     if not isinstance(settings, dict):
         raise RunRequestError(f"Source {name}: write settings as `key: value` lines")
-    fixed = [key for key in FIXED if key in settings]
+    fixed = [key for key in UNCHANGEABLE if key in settings]
     if fixed:
         raise RunRequestError(f"Source {name}: {', '.join(fixed)} cannot be changed for one run")
     try:

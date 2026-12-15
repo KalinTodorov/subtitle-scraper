@@ -91,9 +91,9 @@ def create_app(
 
         The form above them starts a run of the Sources chosen, each maybe narrowed.
         """
-        return await history(request)
+        return await history_page(request)
 
-    async def history(
+    async def history_page(
         request: Request, error: str | None = None, status_code: int = 200
     ) -> HTMLResponse:
         """The run history page, saying `error` above the runs if a run did not start."""
@@ -112,10 +112,13 @@ def create_app(
         try:
             run_id = await runner.start(launch)
         except RunInProgress as exc:
-            return await history(request, str(exc), 409)
-        except RunNotStarted as exc:  # the server log has the traceback
-            refused = isinstance(exc.__cause__, ValueError)
-            return await history(request, str(exc), 400 if refused else 500)
+            return await history_page(request, str(exc), 409)
+        except RunNotStarted as exc:
+            if isinstance(exc.__cause__, ValueError):  # the library refused the run
+                return await history_page(request, str(exc), 400)
+            # A component failing to open may name where it connects: the log has it all.
+            message = "The Ingestion Run failed before it started; the server log says why"
+            return await history_page(request, message, 500)
         return RedirectResponse(f"/runs/{run_id}", status_code=303)
 
     @app.get("/search", response_class=HTMLResponse)
@@ -211,7 +214,7 @@ def create_app(
         try:
             connectors = chosen_connectors(form, pipeline, sections)
         except RunRequestError as exc:
-            return await history(request, str(exc), 400)
+            return await history_page(request, str(exc), 400)
         return await start(
             request, lambda observers: pipeline.run(observers=observers, connectors=connectors)
         )
@@ -227,7 +230,7 @@ def create_app(
         if report.run_id is None:
             raise HTTPException(404, f"No Ingestion Run {run_id!r}")
         if not report.failed:
-            return await history(request, f"Run {run_id} has no Failed Records to retry", 400)
+            return await history_page(request, f"Run {run_id} has no Failed Records to retry", 400)
         return await start(request, lambda observers: pipeline.retry(run_id, observers=observers))
 
     @app.get("/runs/{run_id}", response_class=HTMLResponse)

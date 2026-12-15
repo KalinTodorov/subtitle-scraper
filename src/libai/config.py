@@ -339,8 +339,8 @@ def parse_config(raw: Any, env_file: Path | None = Path(".env")) -> PipelineConf
 def build_connector(spec: Mapping[str, Any]) -> Connector:
     """The Connector one `sources:` section describes, its `${VAR}`s already resolved.
 
-    For a run over a Source narrowed from its configured section (the UI's
-    filters merged into it, say): `Pipeline.run(connectors=[...])`.
+    For a run over a Source narrowed from its configured section (settings
+    chosen in the UI merged into it, say): `Pipeline.run(connectors=[...])`.
     """
     return CONNECTORS.create(spec)
 

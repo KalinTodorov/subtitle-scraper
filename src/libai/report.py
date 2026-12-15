@@ -34,7 +34,7 @@ class RunReport:
         self.started_at: datetime | None = None
         self.retry_of: str | None = None  # the run whose Failed Records this one retried
         self.sources: list[str] | None = None  # the only Sources it fetched; None for all
-        self.narrowed: list[str] = []  # Sources fetched through a filter: nothing removed
+        self.narrowed: list[str] = []  # Sources fetched narrowed: none of theirs removed
         self.finished_at: datetime | None = None
         self.aborted: str | None = None  # why the run stopped early, if it did
         self.skipped = 0  # Records left alone because their Fingerprint had not changed

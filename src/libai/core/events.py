@@ -50,7 +50,7 @@ class RunStarted(_Event):
     `retry_of` names the earlier run whose Failed Records this run retries.
     `sources` names the only Sources the run fetched from, None for every one.
     `narrowed` names those of them fetched through a narrower Connector than
-    the configured one (a filter chosen in the UI, say): the run removed none
+    the configured one (a country or a cap chosen in the UI, say): the run removed none
     of their Records, because its fetch did not list the whole Source.
     """
 

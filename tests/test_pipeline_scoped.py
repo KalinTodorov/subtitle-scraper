@@ -1,4 +1,4 @@
-"""A run over only some Sources, or over a Source narrowed by a filter, as the UI starts one."""
+"""A run over only some Sources, or over a narrowed Source, as the UI starts one."""
 
 from __future__ import annotations
 

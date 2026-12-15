@@ -9,7 +9,7 @@ from pathlib import Path
 
 import httpx
 from test_pipeline_events import folder_with_a_corrupt_file
-from test_pipeline_skip import CountingExtractor, Run, files
+from test_pipeline_skip import CountingExtractor, Run, files, folder_with_two_files
 
 from libai import Pipeline, PipelineConfig
 from libai.core import Content, Record
@@ -226,3 +226,15 @@ async def test_retrying_an_unknown_run_is_not_found(tmp_path: Path) -> None:
     folder = folder_with_a_corrupt_file(tmp_path)
     async with browser(Run(files(folder), tmp_path / "state.db").pipeline) as client:
         assert (await client.post("/runs/no-such-run/retry")).status_code == 404
+
+
+async def test_a_run_without_failed_records_has_nothing_to_retry(tmp_path: Path) -> None:
+    folder = folder_with_two_files(tmp_path)
+    run = Run(files(folder), tmp_path / "state.db")
+    clean = await run.pipeline.run()
+
+    async with browser(run.pipeline) as client:
+        refused = await client.post(f"/runs/{clean.run_id}/retry")
+
+    assert refused.status_code == 400 and "no Failed Records" in refused.text
+    assert len(await run.pipeline.runs()) == 1, "no retry was started"

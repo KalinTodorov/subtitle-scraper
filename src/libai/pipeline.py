@@ -158,7 +158,7 @@ class Pipeline:
         fail_fast: bool = False,
         connectors: Sequence[Connector] | None = None,
     ) -> RunReport:
-        """Bring every Sink in line with every Source; return what the run did.
+        """Bring the Sinks in line with the Sources (all, or `connectors`); return what the run did.
 
         Each Record goes through every stage it needs (see `_process`), up to
         `concurrency` Records at once (see `_process_all`). Once a Source's
