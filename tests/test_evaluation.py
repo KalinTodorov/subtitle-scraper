@@ -26,7 +26,9 @@ def hit(source_id: str, text: str) -> SearchHit:
 
 def question(text: str, source_id: str, *evidence: str) -> LabelledQuestion:
     return LabelledQuestion(
-        question=text, source="docs", source_id=source_id, evidence=list(evidence)
+        question=text,
+        key=RecordKey(source="docs", source_id=source_id),
+        evidence=list(evidence),
     )
 
 
@@ -104,3 +106,17 @@ async def test_averages_over_questions_and_a_miss_scores_nothing() -> None:
     assert [r.record_rank for r in result.results] == [1, 4, 1]
     assert result.record_recall(1) == pytest.approx(2 / 3)
     assert result.record_recall(5) == 1.0
+
+
+async def test_recall_deeper_than_the_search_went_is_refused() -> None:
+    search = FakeSearch({"Q": [hit("a", "built 40 schools")]})
+
+    result = await evaluate(search, [question("Q", "a", "built 40 schools")], ks=(1, 5))
+
+    with pytest.raises(ValueError, match="10"):
+        result.recall(10)
+
+
+async def test_no_questions_is_refused() -> None:
+    with pytest.raises(ValueError, match="question"):
+        await evaluate(FakeSearch({}), [], ks=(1,))

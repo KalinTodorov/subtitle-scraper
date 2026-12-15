@@ -161,12 +161,12 @@ at several levels (see `docs/learning-log.md`).
 ## Retrieval evaluation
 
 `libai.evaluation` scores a search against labelled questions. Each `LabelledQuestion`
-names the Record that answers it and one or more evidence quotes from that Record's text.
+names the Record that answers it and one or more evidence quotes from that Record's Content.
 A hit counts when its Chunk comes from that Record and holds a quote, ignoring case and
 line breaks. Labels never name Chunks, so one labelled set scores indexes built with any
 chunker. `evaluate(search, questions, ks=(1, 5, 10))` returns recall@k (the share of
-questions answered in the top k), MRR, and Record-level recall (the right Record, any
-passage).
+questions answered in the top k), MRR, and Record-level recall (the right Record, by any
+of its Chunks).
 
 `benchmarks/retrieval.py benchmarks/retrieval.yaml` indexes 11 Kenya Documents once per
 chunker and asks the same 26 questions of each index. The findings are in

@@ -182,6 +182,7 @@ libai/
   report.py     RunReport: an observer summing up a run          ← depends on core only
   http.py       PacedHttpClient: paced, retried GETs              ← depends on core only; shared by the World Bank components
   mentions.py   IndicatorNameMatcher: a MentionFinder             ← depends on core only; handed to a graph Sink
+  evaluation.py recall@k and MRR of a search over labelled questions ← depends on core only
   config.py     composition root: YAML → wired Pipeline          ← the only module naming concrete classes
   cli.py        `libai ingest` / `retry` / `runs` / `search`   ← uses the public API
   testing/      contract test suites, one per Protocol           ← depends on core (and pytest)

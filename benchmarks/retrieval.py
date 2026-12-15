@@ -56,7 +56,11 @@ class _Benchmark(BaseModel):
 
     def labelled(self) -> list[LabelledQuestion]:
         return [
-            LabelledQuestion(source=self.source, **question.model_dump())
+            LabelledQuestion(
+                question=question.question,
+                key=RecordKey(source=self.source, source_id=question.source_id),
+                evidence=question.evidence,
+            )
             for question in self.questions
         ]
 
@@ -122,7 +126,7 @@ class _Outcome(BaseModel):
     failed: int
 
 
-class _Saved(BaseModel):
+class _SavedOutcomes(BaseModel):
     """Outcomes kept between runs (`--results`), by chunker name."""
 
     outcomes: dict[str, _Outcome] = {}
@@ -174,24 +178,25 @@ def print_summary(outcomes: Sequence[_Outcome], ks: Sequence[int], questions: in
         f"\n{'chunker':<16} {'chunks':>6} {'chars':>6} {'reach':>5}  {recall}"
         f"  MRR@{depth:<3} Doc@1  Doc@{depth:<3} ingest"
     )
-    for o in outcomes:
-        e = o.evaluation
-        recalls = "  ".join(f"{e.recall(k):5.2f}" for k in ks)
+    for outcome in outcomes:
+        scores = outcome.evaluation
+        recalls = "  ".join(f"{scores.recall(k):5.2f}" for k in ks)
         print(
-            f"{o.name:<16} {o.chunks:>6} {o.mean_chars:>6.0f} {o.reachable:>2}/{questions:<2}"
-            f"  {recalls}  {e.mrr:6.3f}  {e.record_recall(1):5.2f}  {e.record_recall(depth):6.2f}"
-            f"  {o.ingest_seconds:5.0f}s"
+            f"{outcome.name:<16} {outcome.chunks:>6} {outcome.mean_chars:>6.0f}"
+            f" {outcome.reachable:>2}/{questions:<2}  {recalls}  {scores.mrr:6.3f}"
+            f"  {scores.record_recall(1):5.2f}  {scores.record_recall(depth):6.2f}"
+            f"  {outcome.ingest_seconds:5.0f}s"
         )
 
 
 def print_ranks(outcomes: Sequence[_Outcome]) -> None:
     """Each question's rank of its first relevant hit, per chunker ('-' when missed)."""
     print("\nRank of the first relevant hit, question by question:")
-    header = "  ".join(f"{o.name[:14]:>14}" for o in outcomes)
+    header = "  ".join(f"{outcome.name[:14]:>14}" for outcome in outcomes)
     print(f"{'':>3}  {header}  question")
-    rows = zip(*(o.evaluation.results for o in outcomes), strict=True)
+    rows = zip(*(outcome.evaluation.results for outcome in outcomes), strict=True)
     for n, row in enumerate(rows, start=1):
-        cells = "  ".join(f"{r.rank if r.rank is not None else '-':>14}" for r in row)
+        cells = "  ".join(f"{'-' if result.rank is None else result.rank:>14}" for result in row)
         print(f"{n:>3}  {cells}  {row[0].question.question[:70]}")
 
 
@@ -211,9 +216,9 @@ async def main() -> None:
     benchmark = _Benchmark.model_validate(data)
     questions = benchmark.labelled()
     names = list(benchmark.chunkers) if args.only is None else args.only
-    saved = _Saved()
+    saved = _SavedOutcomes()
     if args.results is not None and args.results.exists():
-        saved = _Saved.model_validate_json(args.results.read_text(encoding="utf-8"))
+        saved = _SavedOutcomes.model_validate_json(args.results.read_text(encoding="utf-8"))
     cache: dict[str, bytes] = {}
     for name in names:
         print(f"{name}: ingesting and asking {len(questions)} questions...", flush=True)
