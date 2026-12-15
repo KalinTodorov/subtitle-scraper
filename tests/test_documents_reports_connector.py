@@ -517,3 +517,25 @@ def test_the_config_asks_for_kenya_from_2020_on_50_documents() -> None:
 def test_a_misspelt_filter_is_refused() -> None:
     with pytest.raises(ConfigError, match="countries"):
         build_pipeline(config_with({"type": "documents_reports", "countries": "Kenya"}))
+
+
+async def test_a_download_that_is_not_a_pdf_is_a_connector_error() -> None:
+    """The firewall's block page can come with a 200: it must not reach the extractor."""
+    api = FakeDocumentsApi()
+    source = make_connector(api, min_interval=0)
+
+    async with source:
+        first = await anext(source.fetch())
+        api.failures = [httpx.Response(200, html="<title>Request Blocked by WAF</title>")]
+        with pytest.raises(ConnectorError, match="not a PDF"):
+            await source.load(first)
+
+
+async def test_skips_an_entry_the_document_schema_refuses(caplog: pytest.LogCaptureFixture) -> None:
+    api = FakeDocumentsApi()
+    api.pages = one_page(entry("1"), entry("2", abstracts={"cdata!": 5}), entry("3"))
+
+    records = await fetch_all(make_connector(api))
+
+    assert [r.key.source_id for r in records] == ["1", "3"]
+    assert "Skipping Document 2" in caplog.text

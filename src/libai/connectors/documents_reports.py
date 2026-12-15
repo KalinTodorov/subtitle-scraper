@@ -14,9 +14,16 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from pydantic import Field, NonNegativeFloat, NonNegativeInt, PositiveFloat, PositiveInt
+from pydantic import (
+    Field,
+    NonNegativeFloat,
+    NonNegativeInt,
+    PositiveFloat,
+    PositiveInt,
+    ValidationError,
+)
 
 from libai.core import (
     BaseComponent,
@@ -27,14 +34,18 @@ from libai.core import (
     RecordKey,
 )
 
+# httpx ships type hints, so it is imported here (the constructor raises if it is
+# missing). metadataschemas ships none: it is imported where it is used.
 try:
     import httpx
-    from metadataschemas.document_schema import DocumentSchema
 
     _TRANSIENT = (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)
     _missing: ImportError | None = None
 except ImportError as exc:  # the extra is not installed: the constructor says so
     _missing = exc
+
+if TYPE_CHECKING:
+    from metadataschemas.document_schema import DocumentSchema
 
 logger = logging.getLogger(__name__)
 
@@ -118,11 +129,15 @@ class DocumentsReportsConnector(BaseComponent[DocumentsReportsConnectorConfig]):
         sleep: Sleep = asyncio.sleep,
         clock: Clock = time.monotonic,
     ) -> None:
-        if _missing is not None:
+        try:
+            if _missing is not None:
+                raise _missing
+            import metadataschemas.document_schema  # noqa: F401  (fail here, not mid-fetch)
+        except ImportError as exc:
             raise ImportError(
                 f"{type(self).__name__} needs httpx and metadataschemas:"
                 " pip install libai[worldbank]"
-            ) from _missing
+            ) from exc
         super().__init__(config)
         self._transport = transport
         self._sleep = sleep
@@ -148,9 +163,15 @@ class DocumentsReportsConnector(BaseComponent[DocumentsReportsConnectorConfig]):
     async def fetch(self) -> AsyncIterator[Record]:
         """Page through the search, newest first, up to `max_records` Documents.
 
-        An entry with no PDF is passed over (and logged). An entry already
-        yielded is not yielded again: one added to the catalog while paging
-        pushes the rest down, so the next page starts with one already seen.
+        An entry with no PDF, or one DocumentSchema refuses, is passed over
+        (and logged). An entry already yielded is not yielded again: one added
+        to the catalog while paging pushes the rest down, so the next page
+        starts with one already seen.
+
+        The API sorts by one key only, and many Documents share a date, so
+        entries that tie may swap places between two page requests and one can
+        be missed. The Pipeline then removes it, and the next run brings it
+        back (ADR 0006): churn, not loss.
         """
         limit = self.config.max_records
         seen: set[str] = set()
@@ -160,7 +181,7 @@ class DocumentsReportsConnector(BaseComponent[DocumentsReportsConnectorConfig]):
             if limit is not None:
                 rows = min(rows, limit - len(seen))
             response = await self._get(self.config.base_url, params=self._query(offset, rows))
-            total, entries = _page(response)
+            total, entries = _search_page(response)
             for entry in entries:
                 record = self._record(entry)
                 if record is None or record.key.source_id in seen:
@@ -176,6 +197,9 @@ class DocumentsReportsConnector(BaseComponent[DocumentsReportsConnectorConfig]):
     async def load(self, record: Record) -> bytes:
         """Download the Document's PDF. The catalog links to http, which redirects to https."""
         response = await self._get(record.content_ref)
+        if not response.content.startswith(b"%PDF-"):  # the firewall's block page, say
+            start = response.text[:80].strip()
+            raise ConnectorError(f"{record.content_ref} is not a PDF: {start!r}")
         return response.content
 
     def _query(self, offset: int, rows: int) -> dict[str, str | int]:
@@ -184,7 +208,7 @@ class DocumentsReportsConnector(BaseComponent[DocumentsReportsConnectorConfig]):
             "format": "json",
             "rows": rows,
             "os": offset,
-            # Newest first, said outright: a stable order keeps pages from overlapping.
+            # Newest first, said outright, so that pages follow on from each other.
             "srt": "docdt",
             "order": "desc",
             "fl": ",".join(FIELDS),
@@ -200,13 +224,18 @@ class DocumentsReportsConnector(BaseComponent[DocumentsReportsConnectorConfig]):
         return query
 
     def _record(self, entry: dict[str, Any]) -> Record | None:
-        """The Record for a catalog entry, or None (logged) for one with no PDF or id."""
+        """The Record for a catalog entry, or None (logged) for one that cannot be one."""
         catalog_id, pdf = entry.get("id"), entry.get("pdfurl")
         if not catalog_id:
             logger.warning("Skipping a catalog entry with no id: %.200r", entry)
             return None
         if not pdf:
             logger.warning("Skipping Document %s: it has no PDF", catalog_id)
+            return None
+        try:
+            schema = document_schema(entry)
+        except ValidationError as exc:
+            logger.warning("Skipping Document %s: its metadata does not fit: %s", catalog_id, exc)
             return None
         countries = _countries(entry.get("count"))
         return Record(
@@ -222,12 +251,12 @@ class DocumentsReportsConnector(BaseComponent[DocumentsReportsConnectorConfig]):
                 "date": _day(entry.get("docdt")),
                 # The Report this Document is one volume (in one language) of.
                 "report_number": entry.get("repnb"),
-                "volume": _number(entry.get("volnb")),
-                "volumes": _number(entry.get("totvolnb")),
+                "volume": _int_or_none(entry.get("volnb")),
+                "volumes": _int_or_none(entry.get("totvolnb")),
                 "countries": countries,
                 "title": _title(entry),
                 "url": entry.get("url"),
-                "schema_metadata": document_schema(entry),
+                "schema_metadata": schema,
             },
             provenance=Provenance(fetched_at=datetime.now(UTC), fetched_by="documents_reports"),
         )
@@ -277,19 +306,24 @@ class DocumentsReportsConnector(BaseComponent[DocumentsReportsConnectorConfig]):
     async def _attempt(
         self, url: str, params: dict[str, str | int] | None
     ) -> httpx.Response | _Failure:
-        """One GET, at least `min_interval` seconds after the start of the one before."""
+        """One GET, at least `min_interval` seconds after the start of the one before.
+
+        The lock covers only the wait for a turn, not the request: a long
+        download does not hold up the start of the next request. The hop of a
+        redirect is part of its request, so it is not paced apart.
+        """
         async with self._pace:
             if self._last_request is not None:
                 wait = self._last_request + self.config.min_interval - self._clock()
                 if wait > 0:
                     await self._sleep(wait)
             self._last_request = self._clock()
-            try:
-                response = await self._client.get(url, params=params)
-            except _TRANSIENT as exc:  # a timeout or a dropped connection may not recur
-                return _Failure(f"{type(exc).__name__}: {exc}", retryable=True)
-            except httpx.HTTPError as exc:  # a bad URL, too many redirects: waiting won't help
-                return _Failure(f"{type(exc).__name__}: {exc}", retryable=False)
+        try:
+            response = await self._client.get(url, params=params)
+        except _TRANSIENT as exc:  # a timeout or a dropped connection may not recur
+            return _Failure(f"{type(exc).__name__}: {exc}", retryable=True)
+        except httpx.HTTPError as exc:  # a bad URL, too many redirects: waiting won't help
+            return _Failure(f"{type(exc).__name__}: {exc}", retryable=False)
         if response.is_success:
             return response
         status = response.status_code
@@ -307,7 +341,12 @@ class DocumentsReportsConnector(BaseComponent[DocumentsReportsConnectorConfig]):
 
 
 def document_schema(entry: dict[str, Any]) -> DocumentSchema:
-    """A catalog entry as metadataschemas' DocumentSchema (ADR 0002)."""
+    """A catalog entry as metadataschemas' DocumentSchema (ADR 0002).
+
+    Raises pydantic's ValidationError for an entry the schema refuses.
+    """
+    from metadataschemas.document_schema import DocumentSchema
+
     idno = str(entry["id"])
     report_number = entry.get("repnb")
     language = entry.get("lang")
@@ -316,7 +355,9 @@ def document_schema(entry: dict[str, Any]) -> DocumentSchema:
         idno=idno,
         document_description={
             "title_statement": {"idno": idno, "title": _title(entry)},
-            "authors": [{"full_name": name} for name in _listed(entry.get("authors"), "author")],
+            "authors": [
+                {"full_name": name} for name in _numbered_list(entry.get("authors"), "author")
+            ],
             "date_published": _iso_day(entry.get("docdt")),
             "date_available": _iso_day(entry.get("disclosure_date")),
             "date_modified": _iso_day(entry.get("lupdate")),
@@ -329,7 +370,7 @@ def document_schema(entry: dict[str, Any]) -> DocumentSchema:
             "languages": [{"name": language}] if language else [],
             "volume": entry.get("volnb"),
             "url": entry.get("url"),
-            "keywords": [{"name": word} for word in _listed(entry.get("keywd"), "keywd")],
+            "keywords": [{"name": word} for word in _numbered_list(entry.get("keywd"), "keywd")],
             "security_classification": entry.get("seccl"),
         },
     )
@@ -346,7 +387,7 @@ def _countries(value: object) -> list[str]:
     return [name.strip() for name in _COUNTRY_SEPARATOR.split(value) if name.strip()]
 
 
-def _listed(value: object, field: str) -> list[str]:
+def _numbered_list(value: object, field: str) -> list[str]:
     """The values of the API's numbered lists: `{"0": {field: v0}, "1": {field: v1}}`."""
     if not isinstance(value, dict):
         return []
@@ -374,7 +415,7 @@ def _iso_day(value: object) -> str | None:
     return None if day is None else day.isoformat()
 
 
-def _number(value: object) -> int | None:
+def _int_or_none(value: object) -> int | None:
     try:
         return int(str(value))
     except ValueError:
@@ -400,7 +441,7 @@ def _retry_after(response: httpx.Response) -> float | None:
     return seconds if seconds >= 0 else None
 
 
-def _page(response: httpx.Response) -> tuple[int, list[dict[str, Any]]]:
+def _search_page(response: httpx.Response) -> tuple[int, list[dict[str, Any]]]:
     """The total count and this page's entries, from one search answer.
 
     Besides the entries, `documents` holds a `facets` key, which is skipped.
