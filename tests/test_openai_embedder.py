@@ -338,3 +338,38 @@ def test_the_config_names_azure_openai(monkeypatch: pytest.MonkeyPatch) -> None:
     }
 
     assert isinstance(build_pipeline(config).embedder, AzureOpenAIEmbedder)
+
+
+def test_an_empty_api_key_is_refused() -> None:
+    # An unset ${VAR} in .env can resolve to "": fail when the config is read.
+    with pytest.raises(ValidationError, match="api_key"):
+        OpenAIEmbedderConfig.model_validate({"api_key": ""})
+
+
+async def test_a_long_retry_after_is_capped() -> None:
+    api, sleeps = FakeEmbeddingsApi(), Sleeps()
+    api.failures = [error(429, **{"retry-after": "3600"})]
+
+    async with openai(api, sleeps) as embedder:
+        await embedder.embed_query("rice harvest")
+
+    assert sleeps.seconds == [60.0]
+
+
+async def test_a_failure_that_waiting_cannot_fix_is_not_retried_and_keeps_no_request() -> None:
+    sleeps = Sleeps()
+
+    def misconfigured(request: httpx.Request) -> httpx.Response:
+        raise httpx.UnsupportedProtocol("no such scheme", request=request)
+
+    config = OpenAIEmbedderConfig(api_key=SecretStr(KEY))
+    async with OpenAIEmbedder(
+        config, transport=httpx.MockTransport(misconfigured), sleep=sleeps
+    ) as embedder:
+        with pytest.raises(EmbeddingError, match="UnsupportedProtocol") as raised:
+            await embedder.embed_query("rice harvest")
+
+    assert sleeps.seconds == []
+    # httpx's exception holds the request, and the request holds the key in a header.
+    assert raised.value.__cause__ is None
+    assert raised.value.__suppress_context__

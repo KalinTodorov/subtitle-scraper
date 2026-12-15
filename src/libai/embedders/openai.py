@@ -7,7 +7,7 @@ Texts leave this machine: they are sent to OpenAI, or to your Azure resource.
 Rate limits are expected, not exceptional: a request answered 429, 408, 409 or
 5xx, or one whose connection fails, is sent again up to `max_retries` times. The
 embedder waits as long as the API's `retry-after-ms` or `Retry-After` header
-asks, or else `backoff` seconds doubled on each retry, with jitter so that
+asks (up to a minute), or else `backoff` seconds doubled on each retry, with jitter so that
 concurrent clients do not retry in step. Any other refusal (a bad key, a text
 too long) is not retried. Either way the caller gets an EmbeddingError.
 
@@ -22,15 +22,25 @@ import logging
 import random
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
 from typing import Any, Self
 
-from pydantic import Field, NonNegativeInt, PositiveFloat, PositiveInt, SecretStr, model_validator
+from pydantic import (
+    Field,
+    NonNegativeInt,
+    PositiveFloat,
+    PositiveInt,
+    SecretStr,
+    field_validator,
+    model_validator,
+)
 
 from libai.core import BaseComponent, ComponentConfig, EmbedderIdentity, EmbeddingError
 
 try:
     import httpx
 
+    _TRANSIENT = (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)
     _missing: ImportError | None = None
 except ImportError as exc:  # the extra is not installed: the constructor says so
     _missing = exc
@@ -45,7 +55,10 @@ KNOWN_DIMENSIONS = {
 }
 
 _RETRYABLE = frozenset({408, 409, 429})  # and every 5xx
-_MAX_BACKOFF = 60.0
+#: The longest wait between attempts, even when the API asks for longer.
+_MAX_WAIT = 60.0
+#: What a parse of the API's JSON raises when the body is not the shape expected.
+_MALFORMED = (ValueError, KeyError, TypeError)
 
 type Sleep = Callable[[float], Awaitable[None]]
 
@@ -67,6 +80,13 @@ class EmbeddingsApiConfig(ComponentConfig):
     backoff: PositiveFloat = 1.0
     #: Seconds one request may take.
     timeout: PositiveFloat = 60.0
+
+    @field_validator("api_key")
+    @classmethod
+    def _key_is_not_empty(cls, key: SecretStr) -> SecretStr:
+        if not key.get_secret_value():
+            raise ValueError("is empty: is the variable it comes from set?")
+        return key
 
     @model_validator(mode="after")
     def _dimensions_are_known(self) -> Self:
@@ -109,7 +129,7 @@ class EmbeddingsApiEmbedder[C: EmbeddingsApiConfig](BaseComponent[C], ABC):
     ) -> None:
         if _missing is not None:
             raise ImportError(
-                "the 'openai' embedder needs httpx: pip install libai[openai]"
+                f"{type(self).__name__} needs httpx: pip install libai[openai]"
             ) from _missing
         super().__init__(config)
         self._transport = transport
@@ -151,35 +171,46 @@ class EmbeddingsApiEmbedder[C: EmbeddingsApiConfig](BaseComponent[C], ABC):
         return self._vectors(response, len(texts))
 
     async def _post(self, body: dict[str, Any]) -> httpx.Response:
-        """Send one request, retrying rate limits and transient failures."""
-        url, headers = self._url(), self._auth_headers()
+        """Send one request, retrying rate limits and transient failures.
+
+        Errors are raised `from None`: httpx's exceptions hold the request, and
+        the request holds the key in a header.
+        """
         retries = self.config.max_retries
         for attempt in range(retries + 1):
-            try:
-                response = await self._client.post(url, json=body, headers=headers)
-            except httpx.TransportError as exc:
-                failure, wait = self._redact(f"{type(exc).__name__}: {exc}"), None
-                if attempt == retries:
-                    raise EmbeddingError(self._gave_up(failure, attempt)) from exc
-            else:
-                if response.is_success:
-                    return response
-                failure = self._redact(f"HTTP {response.status_code}: {_api_message(response)}")
-                if not _retryable(response.status_code):
-                    raise EmbeddingError(f"The embeddings API refused the request: {failure}")
-                if attempt == retries:
-                    raise EmbeddingError(self._gave_up(failure, attempt))
-                wait = _retry_after(response)
-            delay = wait if wait is not None else self._backoff(attempt)
+            outcome = await self._attempt(body)
+            if isinstance(outcome, httpx.Response):
+                return outcome
+            if not outcome.retryable:
+                raise EmbeddingError(f"The embeddings request failed: {outcome.reason}") from None
+            if attempt == retries:
+                raise EmbeddingError(
+                    f"The embeddings request failed after {attempt + 1} attempts: {outcome.reason}"
+                ) from None
+            delay = self._backoff(attempt) if outcome.wait is None else min(_MAX_WAIT, outcome.wait)
             logger.warning(
                 "Embeddings request failed (%s); retry %d of %d in %.2fs",
-                failure,
+                outcome.reason,
                 attempt + 1,
                 retries,
                 delay,
             )
             await self._sleep(delay)
         raise AssertionError("unreachable: the last attempt returns or raises")
+
+    async def _attempt(self, body: dict[str, Any]) -> httpx.Response | _Failure:
+        """One request: the successful response, or why it failed and whether to retry."""
+        try:
+            response = await self._client.post(self._url(), json=body, headers=self._auth_headers())
+        except _TRANSIENT as exc:  # a timeout or a dropped connection may not happen again
+            return _Failure(self._redact(f"{type(exc).__name__}: {exc}"), retryable=True)
+        except httpx.HTTPError as exc:  # a bad URL or proxy: waiting will not fix it
+            return _Failure(self._redact(f"{type(exc).__name__}: {exc}"), retryable=False)
+        if response.is_success:
+            return response
+        reason = self._redact(f"HTTP {response.status_code}: {_api_message(response)}")
+        status = response.status_code
+        return _Failure(reason, retryable=_retryable(status), wait=_retry_after(response))
 
     @abstractmethod
     def _url(self) -> str:
@@ -191,30 +222,27 @@ class EmbeddingsApiEmbedder[C: EmbeddingsApiConfig](BaseComponent[C], ABC):
 
     def _backoff(self, attempt: int) -> float:
         """`backoff` doubled per retry, capped, times a random factor in [0.5, 1]."""
-        ceiling = min(_MAX_BACKOFF, self.config.backoff * 2.0**attempt)
+        ceiling = min(_MAX_WAIT, self.config.backoff * 2.0**attempt)
         return ceiling * random.uniform(0.5, 1.0)
 
     def _redact(self, text: str) -> str:
         """`text` without the API key, which an error message may echo back."""
         return text.replace(self.config.api_key.get_secret_value(), "**********")
 
-    @staticmethod
-    def _gave_up(failure: str, attempt: int) -> str:
-        return f"The embeddings request failed after {attempt + 1} attempts: {failure}"
-
     def _vectors(self, response: httpx.Response, count: int) -> list[list[float]]:
         """The vectors in a response, in input order, checked against the identity."""
         try:
             data = sorted(response.json()["data"], key=lambda item: item["index"])
             vectors = [[float(x) for x in item["embedding"]] for item in data]
-        except (ValueError, KeyError, TypeError) as exc:
+        except _MALFORMED as exc:
             raise EmbeddingError(f"Unexpected embeddings response: {exc!r}") from exc
         if len(vectors) != count:
             raise EmbeddingError(f"Asked for {count} vectors, the API returned {len(vectors)}")
         dimensions = self.identity.dimensions
-        if any(len(vector) != dimensions for vector in vectors):
+        wrong = next((len(v) for v in vectors if len(v) != dimensions), None)
+        if wrong is not None:
             raise EmbeddingError(
-                f"The API returned vectors of {len(vectors[0])} dimensions, not {dimensions}:"
+                f"The API returned a vector of {wrong} dimensions, not {dimensions}:"
                 " check `model` and `dimensions`"
             )
         return vectors
@@ -250,6 +278,16 @@ class AzureOpenAIEmbedder(EmbeddingsApiEmbedder[AzureOpenAIEmbedderConfig]):
         return {"api-key": self.config.api_key.get_secret_value()}
 
 
+@dataclass(frozen=True)
+class _Failure:
+    """A request that failed: why (with the key redacted), and whether to try again."""
+
+    reason: str
+    retryable: bool
+    #: Seconds the API asked us to wait, if it said.
+    wait: float | None = None
+
+
 def _retryable(status: int) -> bool:
     return status in _RETRYABLE or status >= 500
 
@@ -273,6 +311,6 @@ def _api_message(response: httpx.Response) -> str:
     """The error message from the API's JSON body, or the start of its text."""
     try:
         message = response.json()["error"]["message"]
-    except (ValueError, KeyError, TypeError):
+    except _MALFORMED:
         return response.text[:200] or response.reason_phrase
     return str(message)

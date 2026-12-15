@@ -22,9 +22,8 @@ sentence-transformers = ["sentence-transformers>=5.0"]
 pgvector = ["psycopg[binary]>=3.2"]
 # The `postgres` state store, through psycopg.
 postgres = ["psycopg[binary]>=3.2"]
-openai = [
-    "httpx>=0.27",
-]
+# The `openai` and `azure_openai` embedders: the embeddings API, over httpx.
+openai = ["httpx>=0.27"]
 
 [project.scripts]
 libai = "libai.cli:main"

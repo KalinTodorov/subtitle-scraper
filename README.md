@@ -39,7 +39,7 @@ or `.env` (never in the YAML). The model defaults to `text-embedding-3-small` (1
 dimensions); `dimensions:` asks a text-embedding-3 model for fewer. For an Azure OpenAI
 deployment, `type: azure_openai` with `endpoint:`, `deployment:` and `model:` (the model the
 deployment serves). Rate-limited requests are retried with backoff (`max_retries:`,
-`backoff:`), honouring the API's `Retry-After`. The texts leave this machine. These
+`backoff:`), honouring the API's `Retry-After` (up to a minute). The texts leave this machine. These
 embedders cannot count tokens, so they need the character chunker (`type: fixed`).
 
 ## Postgres with pgvector
