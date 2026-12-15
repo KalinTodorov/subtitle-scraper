@@ -726,6 +726,7 @@ sentence-transformers = [
 ]
 server = [
     { name = "fastapi" },
+    { name = "httpx" },
     { name = "jinja2" },
     { name = "uvicorn" },
 ]
@@ -764,6 +765,7 @@ dev = [
 requires-dist = [
     { name = "fastapi", marker = "extra == 'server'", specifier = ">=0.135" },
     { name = "httpx", marker = "extra == 'openai'", specifier = ">=0.27" },
+    { name = "httpx", marker = "extra == 'server'", specifier = ">=0.27" },
     { name = "httpx", marker = "extra == 'worldbank'", specifier = ">=0.27" },
     { name = "jinja2", marker = "extra == 'server'", specifier = ">=3.1" },
     { name = "metadataschemas", marker = "extra == 'worldbank'", specifier = ">=0.2" },

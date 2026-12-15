@@ -1,4 +1,5 @@
-"""The FastAPI app: run history, the live Run view over SSE, the Record inspector, search.
+"""The FastAPI app: run history, the live Run view over SSE, the Record inspector,
+search, and answers that cite the Chunks they came from.
 
 Pages are rendered on the server; HTMX's SSE extension applies the fragments
 the stream sends, each one the row of the Record an event was about plus the
@@ -26,6 +27,7 @@ from libai import (
     SearchHit,
     SearchUnavailableError,
 )
+from libai_server.answering import Answer, Answerer, AnswerError
 from libai_server.inspector import cut, record_url
 from libai_server.live import RunInProgress, Runner, RunNotStarted
 from libai_server.view import STAGES, RunView
@@ -33,8 +35,18 @@ from libai_server.view import STAGES, RunView
 TEMPLATES = Path(__file__).parent / "templates"
 
 
-def create_app(pipeline: Pipeline) -> FastAPI:
-    """The web UI over `pipeline`, which the app keeps open while it serves."""
+#: What the answer page says when the server was started without an Answerer.
+NO_ANSWERER = (
+    "Answering is off: set OPENROUTER_API_KEY in the environment (or in .env) "
+    "and restart libai-server."
+)
+
+
+def create_app(pipeline: Pipeline, answerer: Answerer | None = None) -> FastAPI:
+    """The web UI over `pipeline`, which the app keeps open while it serves.
+
+    Without an `answerer`, every page but the answer page works as usual.
+    """
     runner = Runner(pipeline)
 
     @asynccontextmanager
@@ -96,6 +108,55 @@ def create_app(pipeline: Pipeline) -> FastAPI:
                 "language": language,
                 "document_type": document_type,
                 "hits": hits,
+                "error": error,
+            },
+        )
+
+    @app.get("/answer", response_class=HTMLResponse)
+    async def answer(
+        request: Request,
+        q: str = "",
+        k: Annotated[int, Query(ge=1)] = 5,
+        country: str = "",
+        language: str = "",
+        document_type: str = "",
+    ) -> HTMLResponse:
+        """An answer to a question from the Chunks a search finds, citing them by number.
+
+        Each citation links to its Chunk below the answer, and each Chunk to its
+        Record. A provider that fails (rate-limited, unreachable, refusing) or a
+        Pipeline that cannot search says so on the page; the server goes on.
+        """
+        filters = SearchFilters(
+            countries=_values(country),
+            languages=_values(language),
+            document_types=_values(document_type),
+        )
+        result: Answer | None = None
+        error: str | None = None
+        searched = False
+        if q.strip():
+            if answerer is None:
+                error = NO_ANSWERER
+            else:
+                try:
+                    hits = await pipeline.search(q, k=k, filters=filters)
+                    searched = True
+                    if hits:
+                        result = await answerer.answer(q, hits)
+                except (SearchUnavailableError, EmbedderMismatchError, AnswerError) as exc:
+                    error = str(exc)
+        return templates.TemplateResponse(
+            request,
+            "answer.html",
+            {
+                "q": q,
+                "k": k,
+                "country": country,
+                "language": language,
+                "document_type": document_type,
+                "answer": result,
+                "searched": searched,
                 "error": error,
             },
         )

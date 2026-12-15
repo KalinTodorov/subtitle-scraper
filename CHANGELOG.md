@@ -31,6 +31,12 @@ the same version with `uv version X.Y.Z`, commit, then tag `vX.Y.Z` and push the
   Position and filter fields, narrowed by country, language and document type, each linked
   to its Record in the inspector.
 - `SearchFilters`, `SearchHit` and `EmbedderMismatchError` are exported from `libai`.
+- The answer view in `libai_server` (`/answer`): an LLM answer from the Chunks a search
+  finds, with numbered citations that link to each Chunk, its Position and its Record. An
+  `Answerer` asks a `Provider`; OpenRouter is the default, with a free model, and its key
+  comes only from `OPENROUTER_API_KEY`. A rate-limited or failed request says so on the page.
+- An optional `answerer:` section in the config, which the library keeps for the server
+  and never reads.
 
 ### Changed
 

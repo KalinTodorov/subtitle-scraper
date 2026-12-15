@@ -76,6 +76,13 @@ sinks:
   #     mentions:
   #       type: indicator_names
   #       indicators: {type: wdi}
+# How libai-server answers questions from retrieved Chunks (the library ignores this).
+# The key comes only from OPENROUTER_API_KEY in the environment or .env, never from here.
+# Leave the section out for the default free model; free model ids end in `:free`
+# (https://openrouter.ai/models?pricing=free), and `openrouter/free` picks one for you.
+# answerer:
+#   type: openrouter
+#   model: meta-llama/llama-3.3-70b-instruct:free
 state:
   type: sqlite                # remembers what was ingested, so unchanged files are skipped
   path: .libai/state.db

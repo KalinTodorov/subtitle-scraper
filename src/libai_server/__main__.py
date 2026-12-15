@@ -7,7 +7,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from libai import ConfigError, build_pipeline
+from libai import ConfigError, build_pipeline, load_config
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -18,19 +18,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--host", default="127.0.0.1", help="address to listen on")
     parser.add_argument("--port", type=int, default=8000, help="port to listen on")
     args = parser.parse_args(argv)
-    try:
-        pipeline = build_pipeline(args.config)
-    except ConfigError as exc:
-        print(f"libai-server: config error: {exc}", file=sys.stderr)
-        return 2
-
     import uvicorn  # the `server` extra
 
     from libai_server.app import create_app
+    from libai_server.config import build_answerer
+
+    try:
+        config = load_config(args.config)
+        pipeline = build_pipeline(config)
+        answerer = build_answerer(config.answerer)
+    except ConfigError as exc:
+        print(f"libai-server: config error: {exc}", file=sys.stderr)
+        return 2
+    if answerer is None:
+        print("libai-server: answering is off: OPENROUTER_API_KEY is not set", file=sys.stderr)
 
     # An open Run view streams until its run ends; past this many seconds, shutting down
     # stops waiting for it, so the run is cancelled and kept as aborted (ADR 0007).
-    uvicorn.run(create_app(pipeline), host=args.host, port=args.port, timeout_graceful_shutdown=5)
+    uvicorn.run(
+        create_app(pipeline, answerer), host=args.host, port=args.port, timeout_graceful_shutdown=5
+    )
     return 0
 
 

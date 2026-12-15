@@ -273,6 +273,9 @@ class PipelineConfig(BaseModel):
     embedder: Spec
     sinks: list[Spec] = Field(min_length=1)
     state: Spec = Field(default_factory=lambda: {"type": "memory"})
+    #: How libai_server answers questions (ADR 0005). Kept here so one file configures
+    #: both, but the library never reads or builds it: the server does.
+    answerer: Spec | None = None
 
 
 class _DotEnv(BaseSettings):

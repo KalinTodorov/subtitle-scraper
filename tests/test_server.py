@@ -13,7 +13,7 @@ from test_pipeline_skip import CountingExtractor, Run, files
 
 from libai import Pipeline
 from libai.core import Content, Record
-from libai_server import create_app
+from libai_server import Answerer, create_app
 
 
 class GatedExtractor(CountingExtractor):
@@ -31,9 +31,11 @@ class GatedExtractor(CountingExtractor):
 
 
 @asynccontextmanager
-async def browser(pipeline: Pipeline) -> AsyncIterator[httpx.AsyncClient]:
+async def browser(
+    pipeline: Pipeline, answerer: Answerer | None = None
+) -> AsyncIterator[httpx.AsyncClient]:
     """A client for the server over `pipeline`, with the app started as uvicorn would."""
-    app = create_app(pipeline)
+    app = create_app(pipeline, answerer)
     async with (
         app.router.lifespan_context(app),
         httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://ui") as client,

@@ -205,7 +205,7 @@ libai/
   config.py     composition root: YAML → wired Pipeline          ← the only module naming concrete classes
   cli.py        `libai ingest` / `retry` / `runs` / `search`   ← uses the public API
   testing/      contract test suites, one per Protocol           ← depends on core (and pytest)
-libai_server/   web UI: run history, a live Run view over SSE, the Record inspector, search ← uses only what `libai` exports (ADR 0005)
+libai_server/   web UI: run history, a live Run view over SSE, the Record inspector, search, answers ← uses only what `libai` exports (ADR 0005)
 ```
 
 **The dependency rule:** dependencies point inward, towards `core`. `core` imports nothing

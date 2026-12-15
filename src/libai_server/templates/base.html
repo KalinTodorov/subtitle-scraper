@@ -42,10 +42,14 @@
     .score { font-weight: 600; color: #1a7f37; margin-right: .4rem; }
     .position, .filters { color: #57606a; font-size: 13px; margin-left: .4rem; }
     .hit .text { margin: .2rem 0 0; white-space: pre-wrap; }
+    .hit:target { background: #fff8c5; }
+    .hit.uncited { color: #57606a; }
+    .answer { white-space: pre-wrap; padding: .8rem 1rem; background: #f6f8fa; border-radius: .3rem; }
+    .cite { font-size: 12px; font-weight: 600; text-decoration: none; vertical-align: super; }
   </style>
 </head>
 <body>
-  <nav><a href="/">Run history</a> · <a href="/records">Records</a> · <a href="/search">Search</a></nav>
+  <nav><a href="/">Run history</a> · <a href="/records">Records</a> · <a href="/search">Search</a> · <a href="/answer">Answer</a></nav>
   {% block content %}{% endblock %}
 </body>
 </html>
