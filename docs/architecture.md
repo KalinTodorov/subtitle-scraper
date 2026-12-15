@@ -122,6 +122,7 @@ libai/
                 concrete components                              ← depend on core only
   pipeline.py   orchestration                                    ← depends on core, and report for the RunReport it returns
   report.py     RunReport: an observer summing up a run          ← depends on core only
+  http.py       PacedHttpClient: paced, retried GETs              ← depends on core only; shared by the World Bank components
   config.py     composition root: YAML → wired Pipeline          ← the only module naming concrete classes
   cli.py        `libai ingest` / `runs` / `search`               ← uses the public API
   testing/      contract test suites, one per Protocol           ← depends on core (and pytest)
@@ -159,8 +160,8 @@ Pipeline offers `run_sync()`, `runs_sync()` and `search_sync()` for callers with
 
 | Protocol | Role | Skeleton implementation |
 |---|---|---|
-| `Connector` | `source` names its Source; `fetch()` yields that Source's Records; `load(record)` returns a payload's bytes. | `FileConnector`: one Record per file, source id = relative path, Fingerprint = modification time + size; the optional `DocumentsReportsConnector`: one Record per World Bank Document, paged from the v3 search API newest first, source id = catalog id, Fingerprint = `lupdate`, metadata with the filter fields, the Report's number and a `DocumentSchema` as `schema_metadata` (ADR 0002); its PDF is downloaded only in `load()`, following redirects, with requests paced `min_interval` apart and rate limits retried |
-| `Extractor` | `extract(record, payload)` → Content. | `TextExtractor`: one section spanning the decoded text; `PdfExtractor` (pypdfium2) and the optional `PyMuPdfExtractor`: one section per page, with its page in its Position; `ExtractorRouter`: hands each Record to an extractor chosen by MIME type |
+| `Connector` | `source` names its Source; `fetch()` yields that Source's Records; `load(record)` returns a payload's bytes. | `FileConnector`: one Record per file, source id = relative path, Fingerprint = modification time + size; the optional `DocumentsReportsConnector`: one Record per World Bank Document, paged from the v3 search API newest first, source id = catalog id, Fingerprint = `lupdate`, metadata with the filter fields, the Report's number, the `txt_url` of its text file and a `DocumentSchema` as `schema_metadata` (ADR 0002); its PDF is downloaded only in `load()`, following redirects, with requests paced `min_interval` apart and rate limits retried |
+| `Extractor` | `extract(record, payload)` → Content. | `TextExtractor`: one section spanning the decoded text; `PdfExtractor` (pypdfium2) and the optional `PyMuPdfExtractor`: one section per page, with its page in its Position; `ExtractorRouter`: hands each Record to an extractor chosen by MIME type; `FallbackExtractor`: tries a `primary` extractor and, when it raises or finds no text, a `secondary`; the optional `TxtUrlExtractor`: ignores the payload and downloads the catalog's own text of a Document (`metadata["txt_url"]`), one section with offsets and no page |
 | `Chunker` | `chunk(record, content)` → Chunks. | `FixedSizeChunker`: character windows with overlap; `RecursiveTokenChunker`: at most `max_tokens` tokens, cut at paragraphs, then lines, sentences, words; `WholeRecordChunker`: one Chunk per section, so a short Record is one Chunk; `PageAwareChunker`: cuts a PDF's pages as one stream like the `RecursiveTokenChunker`, so a Chunk may cross a page break and records `page`–`page_end` (ADR 0009); `ChunkerRouter`: hands each Record to a chunker chosen by MIME type |
 | `Embedder` | `identity`, `embed_documents(texts)`, `embed_query(text)`. | `FakeEmbedder`: hashed bag-of-words, deterministic; the optional `SentenceTransformerEmbedder`: a local model (multilingual-e5-small by default) that adds E5's query/passage prefixes itself and embeds in batches of `batch_size`. It loads the model in `open()`, so its `identity` and `count_tokens` work only while it is open; the optional `OpenAIEmbedder` and `AzureOpenAIEmbedder`: the embeddings API over httpx, `batch_size` texts per request, retrying rate limits and 5xx with backoff (or the API's `Retry-After`); the API key is a `SecretStr`, redacted from errors and logs. Not `Tokenizer`s |
 | `Tokenizer` | `count_tokens(text)`: an Embedder that can count its own tokens, so token chunkers size Chunks to fit its model. Synchronous, unlike the stage methods: it is CPU-bound and called many times per Record (ADR 0008). | `FakeEmbedder` (one token per word); `SentenceTransformerEmbedder` (the model's own tokens, prefix and special tokens included) |
@@ -222,6 +223,12 @@ chunker takes `routes` like the `router` extractor, plus an optional `default` f
 MIME type; without one, an unrouted Record raises `ChunkingError` and becomes a Failed Record.
 Both routers share `MimeRoutes` and `Composite` (`core/routing.py`), and implement the same
 Protocol as what they route to (the Composite pattern).
+
+The `fallback` extractor takes a `primary` and a `secondary` extractor section. It is a
+Composite too: a fallback is composed in config, never an `if` in the Pipeline. For World
+Bank Documents, `{type: fallback, primary: {type: pdf}, secondary: {type: txturl}}` reads
+the catalog's text file when a PDF is damaged or scanned. That Content has no page
+Positions. When both fail, the `ExtractionError` gives both reasons.
 
 **Secrets** are never written in YAML. A value such as `${API_KEY}` is replaced from the
 environment, or else from `.env` (read with pydantic-settings). A missing variable is a

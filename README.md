@@ -38,6 +38,20 @@ blocks clients that ask too fast. Rate limits and server errors are retried with
 (`max_retries:`, `backoff:`), honouring `Retry-After`. Route `application/pdf` to a PDF
 extractor.
 
+Some PDFs cannot be read: a damaged file, or a scan with no text layer. The catalog
+keeps its own text of each Document (`txturl`, in the Record's metadata as `txt_url`),
+and a `fallback` extractor turns to it when the PDF extractor raises or finds no text:
+
+```yaml
+extractor:
+  type: fallback
+  primary: {type: pdf}
+  secondary: {type: txturl}     # paced and retried like the connector: min_interval, ...
+```
+
+The text file has no page breaks, so Content taken from it has no page Positions: its
+Chunks say where they are in the text, not on which page.
+
 ## PDF extraction and licensing
 
 PDFs are read with [pypdfium2](https://github.com/pypdfium2-team/pypdfium2) (PDFium,

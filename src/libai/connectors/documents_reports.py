@@ -11,52 +11,28 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass
+from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Any
 
-from pydantic import (
-    Field,
-    NonNegativeFloat,
-    NonNegativeInt,
-    PositiveFloat,
-    PositiveInt,
-    ValidationError,
-)
+from pydantic import Field, PositiveInt, ValidationError
 
 from libai.core import (
     BaseComponent,
-    ComponentConfig,
     ConnectorError,
     Provenance,
     Record,
     RecordKey,
 )
-
-# httpx ships type hints, so it is imported here (the constructor raises if it is
-# missing). metadataschemas ships none: it is imported where it is used.
-try:
-    import httpx
-
-    _TRANSIENT = (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)
-    _missing: ImportError | None = None
-except ImportError as exc:  # the extra is not installed: the constructor says so
-    _missing = exc
+from libai.http import Clock, PacedHttpClient, PacedHttpConfig, Sleep
 
 if TYPE_CHECKING:
+    import httpx
     from metadataschemas.document_schema import DocumentSchema
 
 logger = logging.getLogger(__name__)
 
-type Sleep = Callable[[float], Awaitable[None]]
-type Clock = Callable[[], float]
-
 API_URL = "https://search.worldbank.org/api/v3/wds"
-
-_RETRYABLE = frozenset({408, 425, 429})  # and every 5xx
-#: The longest wait between attempts, even when the API asks for longer.
-_MAX_WAIT = 300.0
 
 #: The fields asked for (`fl`). Some, `lupdate` among them, come only when asked.
 FIELDS = (
@@ -84,8 +60,12 @@ FIELDS = (
 )
 
 
-class DocumentsReportsConnectorConfig(ComponentConfig):
-    """Which Documents to ingest. Each filter left unset takes in everything."""
+class DocumentsReportsConnectorConfig(PacedHttpConfig):
+    """Which Documents to ingest. Each filter left unset takes in everything.
+
+    Requests are paced `min_interval` apart: the catalog sits behind a firewall
+    that blocks clients asking too fast. Failed ones are retried (PacedHttpConfig).
+    """
 
     name: str = "documents-reports"  # the Source name every Record carries
     base_url: str = API_URL
@@ -103,15 +83,6 @@ class DocumentsReportsConnectorConfig(ComponentConfig):
     max_records: PositiveInt | None = None
     #: Documents per API request (`rows`).
     page_size: PositiveInt = Field(default=50, le=500)
-    #: Seconds between the starts of two requests, searches and downloads alike.
-    #: The catalog sits behind a firewall that blocks clients asking too fast.
-    min_interval: NonNegativeFloat = 1.0
-    #: How many times a rate-limited or failed request is sent again before giving up.
-    max_retries: NonNegativeInt = 4
-    #: Seconds before the first retry when the API does not say; doubled on each retry.
-    backoff: PositiveFloat = 5.0
-    #: Seconds one request may take (a large PDF takes a while).
-    timeout: PositiveFloat = 120.0
 
 
 class DocumentsReportsConnector(BaseComponent[DocumentsReportsConnectorConfig]):
@@ -130,8 +101,9 @@ class DocumentsReportsConnector(BaseComponent[DocumentsReportsConnectorConfig]):
         clock: Clock = time.monotonic,
     ) -> None:
         try:
-            if _missing is not None:
-                raise _missing
+            self._http = PacedHttpClient(
+                config, error=ConnectorError, transport=transport, sleep=sleep, clock=clock
+            )
             import metadataschemas.document_schema  # noqa: F401  (fail here, not mid-fetch)
         except ImportError as exc:
             raise ImportError(
@@ -139,26 +111,16 @@ class DocumentsReportsConnector(BaseComponent[DocumentsReportsConnectorConfig]):
                 " pip install libai[worldbank]"
             ) from exc
         super().__init__(config)
-        self._transport = transport
-        self._sleep = sleep
-        self._clock = clock
-        self._client_or_none: httpx.AsyncClient | None = None
-        self._pace = asyncio.Lock()
-        self._last_request: float | None = None
 
     @property
     def source(self) -> str:
         return self.config.name
 
     async def open(self) -> None:
-        self._client_or_none = httpx.AsyncClient(
-            transport=self._transport, follow_redirects=True, timeout=self.config.timeout
-        )
+        await self._http.open()
 
     async def close(self) -> None:
-        if self._client_or_none is not None:
-            await self._client_or_none.aclose()
-            self._client_or_none = None
+        await self._http.close()
 
     async def fetch(self) -> AsyncIterator[Record]:
         """Page through the search, newest first, up to `max_records` Documents.
@@ -256,10 +218,17 @@ class DocumentsReportsConnector(BaseComponent[DocumentsReportsConnectorConfig]):
                 "countries": countries,
                 "title": _title(entry),
                 "url": entry.get("url"),
+                # The catalog's own text of the Document, for when its PDF cannot be read.
+                "txt_url": entry.get("txturl"),
                 "schema_metadata": schema,
             },
             provenance=Provenance(fetched_at=datetime.now(UTC), fetched_by="documents_reports"),
         )
+
+    async def _get(self, url: str, params: dict[str, str | int] | None = None) -> httpx.Response:
+        if not self._http.is_open:
+            raise RuntimeError(f"{self!r} is not open: use it inside `async with`")
+        return await self._http.get(url, params=params)
 
     def _filter_country(self, countries: list[str]) -> str | None:
         """The one country search filters this Document by.
@@ -272,72 +241,6 @@ class DocumentsReportsConnector(BaseComponent[DocumentsReportsConnectorConfig]):
         if self.config.country in countries:
             return self.config.country
         return None
-
-    async def _get(self, url: str, params: dict[str, str | int] | None = None) -> httpx.Response:
-        """A successful GET, retrying rate limits and transient failures.
-
-        Any other refusal (a 404, say) raises at once. So does running out of
-        retries. Either way the error is a ConnectorError.
-        """
-        retries = self.config.max_retries
-        for attempt in range(retries + 1):
-            outcome = await self._attempt(url, params)
-            if isinstance(outcome, httpx.Response):
-                return outcome
-            if not outcome.retryable:
-                raise ConnectorError(f"GET {url} failed: {outcome.reason}")
-            if attempt == retries:
-                raise ConnectorError(
-                    f"GET {url} failed after {attempt + 1} attempts: {outcome.reason}"
-                )
-            wait = self.config.backoff * 2.0**attempt if outcome.wait is None else outcome.wait
-            delay = min(_MAX_WAIT, wait)
-            logger.warning(
-                "GET %s failed (%s); retry %d of %d in %.1fs",
-                url,
-                outcome.reason,
-                attempt + 1,
-                retries,
-                delay,
-            )
-            await self._sleep(delay)
-        raise AssertionError("unreachable: the last attempt returns or raises")
-
-    async def _attempt(
-        self, url: str, params: dict[str, str | int] | None
-    ) -> httpx.Response | _Failure:
-        """One GET, at least `min_interval` seconds after the start of the one before.
-
-        The lock covers only the wait for a turn, not the request: a long
-        download does not hold up the start of the next request. The hop of a
-        redirect is part of its request, so it is not paced apart.
-        """
-        async with self._pace:
-            if self._last_request is not None:
-                wait = self._last_request + self.config.min_interval - self._clock()
-                if wait > 0:
-                    await self._sleep(wait)
-            self._last_request = self._clock()
-        try:
-            response = await self._client.get(url, params=params)
-        except _TRANSIENT as exc:  # a timeout or a dropped connection may not recur
-            return _Failure(f"{type(exc).__name__}: {exc}", retryable=True)
-        except httpx.HTTPError as exc:  # a bad URL, too many redirects: waiting won't help
-            return _Failure(f"{type(exc).__name__}: {exc}", retryable=False)
-        if response.is_success:
-            return response
-        status = response.status_code
-        return _Failure(
-            f"HTTP {status} {response.reason_phrase}",
-            retryable=status in _RETRYABLE or status >= 500,
-            wait=_retry_after(response),
-        )
-
-    @property
-    def _client(self) -> httpx.AsyncClient:
-        if self._client_or_none is None:
-            raise RuntimeError(f"{self!r} is not open: use it inside `async with`")
-        return self._client_or_none
 
 
 def document_schema(entry: dict[str, Any]) -> DocumentSchema:
@@ -420,25 +323,6 @@ def _int_or_none(value: object) -> int | None:
         return int(str(value))
     except ValueError:
         return None
-
-
-@dataclass(frozen=True)
-class _Failure:
-    """A request that failed: why, and whether to try again."""
-
-    reason: str
-    retryable: bool
-    #: Seconds the server asked us to wait, if it said.
-    wait: float | None = None
-
-
-def _retry_after(response: httpx.Response) -> float | None:
-    """The `Retry-After` the server sent, in seconds (an HTTP date counts as unsaid)."""
-    try:
-        seconds = float(response.headers.get("retry-after", ""))
-    except ValueError:
-        return None
-    return seconds if seconds >= 0 else None
 
 
 def _search_page(response: httpx.Response) -> tuple[int, list[dict[str, Any]]]:

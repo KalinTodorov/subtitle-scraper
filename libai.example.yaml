@@ -16,6 +16,9 @@ extractor:
   routes:
     text/plain: {type: text}
     application/pdf: {type: pdf}   # pypdfium2; {type: pymupdf} needs libai[pymupdf] (AGPL)
+    # For documents_reports: when a PDF cannot be read, take the catalog's own text
+    # file instead (needs libai[worldbank]; that text has no page Positions):
+    #   application/pdf: {type: fallback, primary: {type: pdf}, secondary: {type: txturl}}
 chunker:
   type: recursive             # cuts at paragraphs, then lines, sentences, words
   max_tokens: 200             # tokens of the embedder's tokenizer (words, for the fake one)

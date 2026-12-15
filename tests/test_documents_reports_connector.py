@@ -40,7 +40,7 @@ API = "https://search.worldbank.org/api/v3/wds"
 
 
 class FakeDocumentsApi:
-    """The v3 search endpoint (recorded pages, by `os`) and the PDF links it points to."""
+    """The v3 search endpoint (recorded pages, by `os`) and the PDF and text links it points to."""
 
     def __init__(self) -> None:
         self.pages: dict[int, bytes] = {
@@ -50,6 +50,8 @@ class FakeDocumentsApi:
         self.requests: list[httpx.Request] = []
         #: Answers that come before the real one, one per request: for failures.
         self.failures: list[httpx.Response] = []
+        #: Names of PDFs served as a damaged file no extractor can read.
+        self.damaged: set[str] = set()
 
     @property
     def transport(self) -> httpx.MockTransport:
@@ -71,16 +73,29 @@ class FakeDocumentsApi:
             if page is None:
                 return httpx.Response(200, content=b'{"rows":2,"total":3,"documents":{}}')
             return httpx.Response(200, content=page)
-        if url.host == "documents.worldbank.org":  # as the real site does: http → https
-            moved = url.copy_with(scheme="https", host="documents1.worldbank.org")
+        if url.host == "documents.worldbank.org":
+            if url.path.endswith(".txt") and url.scheme == "http":  # a text file takes two hops
+                moved = url.copy_with(scheme="https")
+            else:  # as the real site does: http → https, on another host
+                moved = url.copy_with(scheme="https", host="documents1.worldbank.org")
             return httpx.Response(301, headers={"Location": str(moved)})
         if url.host == "documents1.worldbank.org" and url.path.endswith(".pdf"):
+            if url.path.rsplit("/", 1)[-1] in self.damaged:
+                return httpx.Response(200, content=b"%PDF-1.7 and then nothing")
             return httpx.Response(200, content=pdf_for(url.path))
+        if url.host == "documents1.worldbank.org" and url.path.endswith(".txt"):
+            return httpx.Response(
+                200, content=text_for(url.path).encode(), headers={"Content-Type": "text/plain"}
+            )
         return httpx.Response(404)
 
 
 def pdf_for(path: str) -> bytes:
     return make_pdf(f"The file at {path.rsplit('/', 1)[-1]}", "Second page")
+
+
+def text_for(path: str) -> str:
+    return f"The text of {path.rsplit('/', 1)[-1]}\nIts second line — with a dash."
 
 
 class Sleeps:

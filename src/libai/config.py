@@ -52,10 +52,12 @@ from libai.embedders.sentence_transformers import (
     SentenceTransformerEmbedder,
     SentenceTransformerEmbedderConfig,
 )
+from libai.extractors.fallback import FallbackExtractor
 from libai.extractors.pdf import PdfExtractor, PdfExtractorConfig
 from libai.extractors.pymupdf import PyMuPdfExtractor, PyMuPdfExtractorConfig
 from libai.extractors.router import ExtractorRouter
 from libai.extractors.text import TextExtractor, TextExtractorConfig
+from libai.extractors.txturl import TxtUrlExtractor, TxtUrlExtractorConfig
 from libai.pipeline import Pipeline
 from libai.sinks.memory import MemorySink, MemorySinkConfig
 from libai.sinks.pgvector import PgVectorSink, PgVectorSinkConfig
@@ -134,6 +136,17 @@ def _build_router(config: ExtractorRouterConfig) -> ExtractorRouter:
     return ExtractorRouter({mime: EXTRACTORS.create(spec) for mime, spec in config.routes.items()})
 
 
+class FallbackExtractorConfig(ComponentConfig):
+    """`primary` is tried first; `secondary` when it raises or finds no text."""
+
+    primary: dict[str, Any]
+    secondary: dict[str, Any]
+
+
+def _build_fallback(config: FallbackExtractorConfig) -> FallbackExtractor:
+    return FallbackExtractor(EXTRACTORS.create(config.primary), EXTRACTORS.create(config.secondary))
+
+
 class ChunkerRouterConfig(ComponentConfig):
     """`routes` maps a MIME type (or `type/*`) to a chunker section; `default` takes the rest."""
 
@@ -181,6 +194,8 @@ EXTRACTORS.register("text", TextExtractorConfig, TextExtractor)
 EXTRACTORS.register("pdf", PdfExtractorConfig, PdfExtractor)
 EXTRACTORS.register("pymupdf", PyMuPdfExtractorConfig, PyMuPdfExtractor)
 EXTRACTORS.register("router", ExtractorRouterConfig, _build_router)
+EXTRACTORS.register("fallback", FallbackExtractorConfig, _build_fallback)
+EXTRACTORS.register("txturl", TxtUrlExtractorConfig, TxtUrlExtractor)
 CHUNKERS.register("fixed", FixedSizeChunkerConfig, _build_fixed)
 CHUNKERS.register(
     "recursive",

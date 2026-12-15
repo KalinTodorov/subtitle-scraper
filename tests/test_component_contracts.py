@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import httpx
 import pytest
 from pdfs import make_pdf
 
@@ -19,10 +20,12 @@ from libai.embedders.sentence_transformers import (
     SentenceTransformerEmbedder,
     SentenceTransformerEmbedderConfig,
 )
+from libai.extractors.fallback import FallbackExtractor
 from libai.extractors.pdf import PdfExtractor, PdfExtractorConfig
 from libai.extractors.pymupdf import PyMuPdfExtractor, PyMuPdfExtractorConfig
 from libai.extractors.router import ExtractorRouter
 from libai.extractors.text import TextExtractor, TextExtractorConfig
+from libai.extractors.txturl import TxtUrlExtractor, TxtUrlExtractorConfig
 from libai.sinks.memory import MemorySink, MemorySinkConfig
 from libai.state.memory import MemoryStateStore, MemoryStateStoreConfig
 from libai.state.sqlite import SqliteStateStore, SqliteStateStoreConfig
@@ -205,6 +208,56 @@ class TestExtractorRouter(ExtractorContract):
     @pytest.fixture
     def payload(self) -> bytes:
         return make_pdf("Roads were rebuilt in 2019.", "Enrolment rose by a third.")
+
+
+TXT_URL = "https://documents1.worldbank.org/curated/en/1/text/Roads.txt"
+
+
+def txturl_extractor() -> TxtUrlExtractor:
+    def serve(request: httpx.Request) -> httpx.Response:
+        if str(request.url) != TXT_URL:
+            return httpx.Response(404)
+        return httpx.Response(200, text="Roads were rebuilt in 2019.\r\nEnrolment rose.\n")
+
+    return TxtUrlExtractor(
+        TxtUrlExtractorConfig(min_interval=0), transport=httpx.MockTransport(serve)
+    )
+
+
+def with_txt_url(record: Record) -> Record:
+    return record.model_copy(update={"metadata": {"txt_url": TXT_URL}})
+
+
+class TestTxtUrlExtractor(ExtractorContract):
+    @pytest.fixture
+    def extractor(self) -> Extractor:
+        return txturl_extractor()
+
+    @pytest.fixture
+    def record(self) -> Record:
+        return with_txt_url(self.sample_record())
+
+    @pytest.fixture
+    def payload(self) -> bytes:
+        return b"%PDF- the payload is not read"
+
+
+class TestFallbackExtractor(ExtractorContract):
+    """A scanned PDF (pages with no text) falls back to the text file."""
+
+    @pytest.fixture
+    def extractor(self) -> Extractor:
+        return FallbackExtractor(PdfExtractor(PdfExtractorConfig()), txturl_extractor())
+
+    @pytest.fixture
+    def record(self) -> Record:
+        return with_txt_url(self.sample_record()).model_copy(
+            update={"mime_type": "application/pdf"}
+        )
+
+    @pytest.fixture
+    def payload(self) -> bytes:
+        return make_pdf("", "")
 
 
 class TestFileConnector(ConnectorContract):
