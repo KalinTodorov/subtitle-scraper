@@ -42,6 +42,10 @@ NO_ANSWERER = (
 )
 
 
+#: The most Chunks one answer is written from: each goes into the prompt.
+MAX_ANSWER_CHUNKS = 20
+
+
 def create_app(pipeline: Pipeline, answerer: Answerer | None = None) -> FastAPI:
     """The web UI over `pipeline`, which the app keeps open while it serves.
 
@@ -86,11 +90,7 @@ def create_app(pipeline: Pipeline, answerer: Answerer | None = None) -> FastAPI:
         search (no Searchable Sink, or an index bound to another embedder) says
         so on the page instead of failing the request.
         """
-        filters = SearchFilters(
-            countries=_values(country),
-            languages=_values(language),
-            document_types=_values(document_type),
-        )
+        filters = _filters(country, language, document_type)
         hits: Sequence[SearchHit] = []
         error: str | None = None
         if q.strip():
@@ -116,7 +116,7 @@ def create_app(pipeline: Pipeline, answerer: Answerer | None = None) -> FastAPI:
     async def answer(
         request: Request,
         q: str = "",
-        k: Annotated[int, Query(ge=1)] = 5,
+        k: Annotated[int, Query(ge=1, le=MAX_ANSWER_CHUNKS)] = 5,
         country: str = "",
         language: str = "",
         document_type: str = "",
@@ -127,11 +127,7 @@ def create_app(pipeline: Pipeline, answerer: Answerer | None = None) -> FastAPI:
         Record. A provider that fails (rate-limited, unreachable, refusing) or a
         Pipeline that cannot search says so on the page; the server goes on.
         """
-        filters = SearchFilters(
-            countries=_values(country),
-            languages=_values(language),
-            document_types=_values(document_type),
-        )
+        filters = _filters(country, language, document_type)
         result: Answer | None = None
         error: str | None = None
         searched = False
@@ -239,6 +235,15 @@ def create_app(pipeline: Pipeline, answerer: Answerer | None = None) -> FastAPI:
         return templates.TemplateResponse(request, "record.html", context)
 
     return app
+
+
+def _filters(country: str, language: str, document_type: str) -> SearchFilters:
+    """The search and answer forms' filter inputs, as SearchFilters."""
+    return SearchFilters(
+        countries=_values(country),
+        languages=_values(language),
+        document_types=_values(document_type),
+    )
 
 
 def _values(text: str) -> list[str]:

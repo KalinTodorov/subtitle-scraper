@@ -17,7 +17,7 @@ from __future__ import annotations
 from typing import Any, Literal
 
 import httpx
-from pydantic import BaseModel, ConfigDict, PositiveFloat, SecretStr
+from pydantic import BaseModel, ConfigDict, PositiveFloat, SecretStr, field_validator
 
 from libai_server.answering import AnswerError
 
@@ -41,6 +41,17 @@ class OpenRouterConfig(BaseModel):
     base_url: str = "https://openrouter.ai/api/v1"
     #: Seconds one request may take. Free models can be slow to start.
     timeout: PositiveFloat = 60.0
+
+    @field_validator("base_url")
+    @classmethod
+    def _is_a_url(cls, base_url: str) -> str:
+        try:
+            url = httpx.URL(base_url)
+        except httpx.InvalidURL as exc:
+            raise ValueError(f"is not a URL: {exc}") from None
+        if url.scheme not in ("http", "https") or not url.host:
+            raise ValueError("must be an http(s) URL")
+        return base_url
 
 
 class OpenRouterProvider:
@@ -72,6 +83,7 @@ class OpenRouterProvider:
             "Authorization": f"Bearer {self._api_key.get_secret_value()}",
             "X-Title": "LibAI",
         }
+        failure: str | None = None
         try:
             async with httpx.AsyncClient(
                 transport=self._transport, timeout=self.config.timeout
@@ -80,9 +92,10 @@ class OpenRouterProvider:
                     f"{self.config.base_url}/chat/completions", json=body, headers=headers
                 )
         except httpx.HTTPError as exc:
-            raise AnswerError(
-                f"Cannot reach OpenRouter ({type(exc).__name__}): try again later"
-            ) from None
+            failure = type(exc).__name__
+        if failure is not None:
+            # Raised outside the except block, so not even __context__ holds the request.
+            raise AnswerError(f"Cannot reach OpenRouter ({failure}): try again later")
         return _content(response)
 
 

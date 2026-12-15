@@ -34,7 +34,7 @@ class Failing:
 
 def citations(page: str) -> list[str]:
     """The anchors the answer's numbered citations link to, in order."""
-    return re.findall(r'<a class="cite" href="#(source-\d+)">', page)
+    return re.findall(r'<a class="cite" href="#(chunk-\d+)">', page)
 
 
 async def test_the_answer_cites_the_retrieved_chunks_it_used() -> None:
@@ -45,9 +45,9 @@ async def test_the_answer_cites_the_retrieved_chunks_it_used() -> None:
         page = (await client.get("/answer", params={"q": "rural roads", "country": "Kenya"})).text
 
     assert "Rural roads shorten trips to the health post" in page
-    assert citations(page) == ["source-1", "source-2"]
-    sources = re.findall(r'<li id="(source-\d+)"(.*?)</li>', page, re.S)
-    assert [anchor for anchor, _ in sources] == ["source-1", "source-2"]
+    assert citations(page) == ["chunk-1", "chunk-2"]
+    sources = re.findall(r'<li id="(chunk-\d+)"(.*?)</li>', page, re.S)
+    assert [anchor for anchor, _ in sources] == ["chunk-1", "chunk-2"]
     for _, source in sources:
         assert re.search(r'href="/records/catalog/kenya-(en|fr)"', source), "links its Record"
         assert f"chars 0-{len(TEXT)}" in source, "shows its Position"
@@ -61,8 +61,19 @@ async def test_a_citation_to_no_retrieved_chunk_is_not_linked() -> None:
         await pipeline.run()
         page = (await client.get("/answer", params={"q": "rural roads", "k": 2})).text
 
-    assert citations(page) == ["source-1"]
+    assert citations(page) == ["chunk-1"]
     assert "[7]" in page and "[0]" in page, "kept as plain text"
+
+
+async def test_a_citation_may_name_several_chunks_at_once() -> None:
+    provider = Scripted("Roads help [1, 2] and [2,9].")
+    pipeline = make_pipeline()
+    async with browser(pipeline, answerer=Answerer(provider)) as client:
+        await pipeline.run()
+        page = (await client.get("/answer", params={"q": "rural roads", "k": 3})).text
+
+    assert citations(page) == ["chunk-1", "chunk-2", "chunk-2"]
+    assert "[2,9]" not in page and "[9]" in page, "of a list, only real Chunks are linked"
 
 
 async def test_the_answer_text_is_escaped() -> None:
@@ -73,7 +84,7 @@ async def test_the_answer_text_is_escaped() -> None:
         page = (await client.get("/answer", params={"q": "rural roads"})).text
 
     assert "<script>alert(1)</script>" not in page
-    assert "&lt;script&gt;" in page and citations(page) == ["source-1"]
+    assert "&lt;script&gt;" in page and citations(page) == ["chunk-1"]
 
 
 async def test_a_failed_answer_request_says_so_on_the_page() -> None:

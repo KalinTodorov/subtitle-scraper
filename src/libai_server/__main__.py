@@ -18,14 +18,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--host", default="127.0.0.1", help="address to listen on")
     parser.add_argument("--port", type=int, default=8000, help="port to listen on")
     args = parser.parse_args(argv)
+    try:
+        config = load_config(args.config)
+        pipeline = build_pipeline(config)
+    except ConfigError as exc:
+        print(f"libai-server: config error: {exc}", file=sys.stderr)
+        return 2
+
     import uvicorn  # the `server` extra
 
     from libai_server.app import create_app
     from libai_server.config import build_answerer
 
     try:
-        config = load_config(args.config)
-        pipeline = build_pipeline(config)
         answerer = build_answerer(config.answerer)
     except ConfigError as exc:
         print(f"libai-server: config error: {exc}", file=sys.stderr)

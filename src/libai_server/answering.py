@@ -2,9 +2,9 @@
 
 The Answerer numbers the Chunks a search returned, asks a Provider (an LLM
 behind an API) to answer from them and to cite them as [1], [2], and then
-reads the citations back out of the reply. A citation is linked only when its
-number names a Chunk that was sent, so every link leads to a real Chunk and
-its Position; any other bracketed number stays plain text.
+reads the citations back out of the reply ([1, 2] names two). A citation is
+linked only when its number names a Chunk that was sent, so every link leads
+to a real Chunk and its Position; any other bracketed number stays plain text.
 """
 
 from __future__ import annotations
@@ -16,13 +16,14 @@ from typing import Protocol
 
 from libai import SearchHit
 
-SYSTEM = (
+SYSTEM_PROMPT = (
     "You answer questions using only the numbered sources you are given. "
     "Cite each claim with the number of its source in square brackets, like [1] or [2][3]. "
     "If the sources do not answer the question, say so. Answer in the question's language."
 )
 
-_CITATION = re.compile(r"\[(\d+)\]")
+#: One bracket of citations: [1], or a list such as [1, 2].
+_CITATION = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
 
 
 class AnswerError(Exception):
@@ -42,7 +43,7 @@ class Provider(Protocol):
 
 @dataclass(frozen=True)
 class Citation:
-    """A [number] in the answer that names one of the Sources sent."""
+    """A [number] in the answer that names one of the Chunks sent."""
 
     number: int
     hit: SearchHit
@@ -57,11 +58,11 @@ class Answer:
     question: str
     parts: Sequence[Part]
     #: The Chunks the provider was given, numbered from 1 in this order.
-    sources: Sequence[SearchHit]
+    chunks: Sequence[SearchHit]
 
     @property
     def cited(self) -> set[int]:
-        """The numbers of the Sources the answer cites."""
+        """The numbers of the Chunks the answer cites."""
         return {part.number for part in self.parts if isinstance(part, Citation)}
 
 
@@ -71,32 +72,41 @@ class Answerer:
     def __init__(self, provider: Provider) -> None:
         self.provider = provider
 
-    async def answer(self, question: str, sources: Sequence[SearchHit]) -> Answer:
+    async def answer(self, question: str, chunks: Sequence[SearchHit]) -> Answer:
         """Raises AnswerError when the provider has no reply."""
-        reply = await self.provider.complete(SYSTEM, prompt(question, sources))
-        return Answer(question=question, parts=_parts(reply, sources), sources=sources)
+        reply = await self.provider.complete(SYSTEM_PROMPT, prompt(question, chunks))
+        return Answer(question=question, parts=_parts(reply, chunks), chunks=chunks)
 
 
-def prompt(question: str, sources: Sequence[SearchHit]) -> str:
-    """The question under its sources, each numbered from 1 with its Record and Position."""
+def prompt(question: str, chunks: Sequence[SearchHit]) -> str:
+    """The question under its Chunks, each numbered from 1 with its Record and Position.
+
+    The model is told of "sources": the word it knows for what an answer cites.
+    """
     blocks = [
         f"[{number}] ({hit.chunk.key}, {hit.chunk.position})\n{hit.chunk.text}"
-        for number, hit in enumerate(sources, start=1)
+        for number, hit in enumerate(chunks, start=1)
     ]
     return "Sources:\n\n" + "\n\n".join(blocks) + f"\n\nQuestion: {question}"
 
 
-def _parts(reply: str, sources: Sequence[SearchHit]) -> list[Part]:
+def _parts(reply: str, chunks: Sequence[SearchHit]) -> list[Part]:
     parts: list[Part] = []
     plain = 0
+
+    def text(stretch: str) -> None:
+        if stretch:
+            parts.append(stretch)
+
     for match in _CITATION.finditer(reply):
-        number = int(match.group(1))
-        if not 1 <= number <= len(sources):
-            continue  # names no Source sent: left in the plain text
-        if match.start() > plain:
-            parts.append(reply[plain : match.start()])
-        parts.append(Citation(number=number, hit=sources[number - 1]))
+        numbers = [int(n) for n in match.group(1).split(",")]
+        real = [n for n in numbers if 1 <= n <= len(chunks)]
+        if not real:
+            continue  # names no Chunk sent: left in the plain text
+        text(reply[plain : match.start()])
+        parts.extend(Citation(number=n, hit=chunks[n - 1]) for n in real)
+        # Of a list, the numbers that name no Chunk sent stay plain text.
+        text("".join(f"[{n}]" for n in numbers if n not in real))
         plain = match.end()
-    if plain < len(reply):
-        parts.append(reply[plain:])
+    text(reply[plain:])
     return parts

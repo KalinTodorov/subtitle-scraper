@@ -79,6 +79,15 @@ def test_a_key_in_yaml_is_refused_without_repeating_it(monkeypatch: pytest.Monke
     assert KEY not in str(caught.value)
 
 
+def test_a_key_that_cannot_be_sent_is_refused_without_repeating_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OPENROUTER_API_KEY", "“sk-or-v1-zq7”")
+    with pytest.raises(ConfigError, match="OPENROUTER_API_KEY") as caught:
+        build_answerer(None)
+    assert "zq7" not in str(caught.value)
+
+
 def test_a_bad_section_is_a_config_error_without_its_values(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

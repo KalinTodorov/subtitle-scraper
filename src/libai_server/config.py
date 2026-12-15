@@ -21,7 +21,7 @@ from libai_server.answering import Answerer
 from libai_server.openrouter import KEY_VARIABLE, OpenRouterConfig, OpenRouterProvider
 
 
-class _Keys(BaseSettings):
+class _ProviderKeys(BaseSettings):
     """The provider keys, from the environment, then from a `.env` file."""
 
     model_config = SettingsConfigDict(extra="ignore", case_sensitive=True)
@@ -50,7 +50,12 @@ def build_answerer(
             for error in exc.errors(include_input=False, include_url=False)
         )
         raise ConfigError(f"answerer 'openrouter': {problems}") from None
-    key = _Keys(_env_file=env_file).OPENROUTER_API_KEY
+    key = _ProviderKeys(_env_file=env_file).OPENROUTER_API_KEY
     if key is None or not key.get_secret_value():
         return None
+    if not key.get_secret_value().isascii() or not key.get_secret_value().isprintable():
+        # It could not go in an HTTP header; the error would hold the whole header.
+        raise ConfigError(
+            f"{KEY_VARIABLE} holds characters a key cannot have (quotes pasted with it?)"
+        )
     return Answerer(OpenRouterProvider(config, key))

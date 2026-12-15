@@ -87,8 +87,13 @@ async def test_an_unreachable_api_is_an_answer_error_without_the_key(
         await provider(handler).complete("s", "p")
 
     # httpx's exception holds the request, and the request the key: it is not chained.
-    assert caught.value.__cause__ is None and caught.value.__suppress_context__
+    assert caught.value.__cause__ is None and caught.value.__context__ is None
     assert KEY not in str(caught.value) and KEY not in caplog.text
+
+
+def test_a_base_url_that_is_not_a_url_is_refused() -> None:
+    with pytest.raises(ValueError, match="base_url"):
+        OpenRouterConfig(base_url="https://openrouter.ai:abc/api")
 
 
 @pytest.mark.parametrize(

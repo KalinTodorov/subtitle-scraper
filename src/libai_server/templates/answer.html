@@ -12,7 +12,7 @@
     <label>Country <input name="country" value="{{ country }}" placeholder="Kenya"></label>
     <label>Language <input name="language" value="{{ language }}" placeholder="English"></label>
     <label>Document type <input name="document_type" value="{{ document_type }}" placeholder="Report"></label>
-    <label>Chunks <input type="number" name="k" value="{{ k }}" min="1"></label>
+    <label>Chunks <input type="number" name="k" value="{{ k }}" min="1" max="20"></label>
   </p>
   <p class="hint">The answer is written from the Chunks a search finds with these filters, and cites them by number.</p>
 </form>
@@ -23,13 +23,13 @@
 {% elif answer %}
 <div class="answer">
   {%- for part in answer.parts -%}
-  {%- if part is string -%}{{ part }}{%- else -%}<a class="cite" href="#source-{{ part.number }}">[{{ part.number }}]</a>{%- endif -%}
+  {%- if part is string -%}{{ part }}{%- else -%}<a class="cite" href="#chunk-{{ part.number }}">[{{ part.number }}]</a>{%- endif -%}
   {%- endfor -%}
 </div>
-<h2>Sources</h2>
+<h2>Chunks</h2>
 <ol class="hits">
-  {% for hit in answer.sources %}
-  <li id="source-{{ loop.index }}" class="hit{% if loop.index not in answer.cited %} uncited{% endif %}">
+  {% for hit in answer.chunks %}
+  <li id="chunk-{{ loop.index }}" class="hit{% if loop.index not in answer.cited %} uncited{% endif %}">
     <span class="score">{{ "%.3f" | format(hit.score) }}</span>
     <a href="{{ record_url(hit.chunk.key) }}"><span class="key">{{ hit.chunk.key }}</span></a>
     <span class="position">{{ hit.chunk.position }}</span>
