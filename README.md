@@ -185,6 +185,27 @@ default whenever a Sink searches by keyword; otherwise the default is semantic. 
 retrieval: {semantic_candidates: 20, keyword_candidates: 20, rrf_k: 60}
 ```
 
+## Reranking
+
+Retrieval ranks every Chunk cheaply, by vectors or words worked out apart from the query. A
+cross-encoder reads the query and one Chunk together, so it can tell the Chunk that answers
+the question from one that only repeats its words, but it runs once per pair at search time.
+So it re-scores only the candidates retrieval found: with a `reranker` in the `retrieval:`
+section, every search (in any mode) gathers `rerank_candidates` Chunks, at least `k`, and
+returns the reranker's best `k`, scored by it.
+
+```yaml
+retrieval:
+  rerank_candidates: 20
+  reranker: {type: cross_encoder}   # needs libai[sentence-transformers]
+```
+
+The default model, `cross-encoder/mmarco-mMiniLMv2-L12-H384-v1` (about 470 MB, downloaded on
+the first search), is small and multilingual: a French query reranks English Chunks. Its
+scores are relevances from 0 to 1. `{type: fake}` scores by shared query words, for tests.
+Leave `reranker` out to skip reranking. A Reranker of your own implements the `Reranker`
+Protocol (`rerank(query, hits, k)`) and can be checked with `libai.testing.RerankerContract`.
+
 ## Retrieval evaluation
 
 `libai.evaluation` scores a search against labelled questions. Each `LabelledQuestion`

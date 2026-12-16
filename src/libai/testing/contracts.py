@@ -54,10 +54,12 @@ from libai.core import (
     RecordSkipped,
     RecordState,
     RecordStatus,
+    Reranker,
     RunFinished,
     RunStarted,
     Searchable,
     SearchFilters,
+    SearchHit,
     Section,
     Sink,
     SkipReason,
@@ -960,6 +962,78 @@ class KeywordSearchableContract:
                 assert [hit.chunk.key for hit in hits] == [short, long], (
                     "the long Chunk, written first, must not win on length alone"
                 )
+
+        run(check())
+
+
+#: Candidates as retrieval might hand them over: the one that answers _RERANK_QUERY comes
+#: last, with the lowest retrieval score, so a Reranker must read the text to lift it.
+_RERANK_QUERY = "How much did the rice harvest in Bangladesh grow?"
+_CANDIDATE_TEXTS = (
+    ("roads", "Rural roads in Nepal cut travel time to health posts by half."),
+    ("schools", "Girls' secondary school enrolment in Malawi rose once fees were removed."),
+    ("rice", "Bangladesh's rice harvest grew by a fifth after irrigation was expanded."),
+)
+
+
+def _candidates() -> list[SearchHit]:
+    hits: list[SearchHit] = []
+    for rank, (name, text) in enumerate(_CANDIDATE_TEXTS):
+        chunk = Chunk(
+            key=make_record(name).key,
+            ordinal=0,
+            text=text,
+            position=Position(start=0, end=len(text)),
+        )
+        hits.append(SearchHit(chunk=chunk, score=1.0 - rank / 10))
+    return hits
+
+
+class RerankerContract:
+    """What every Reranker must do. Override the `reranker` fixture."""
+
+    @pytest.fixture
+    def reranker(self) -> Reranker:
+        raise NotImplementedError("Override the `reranker` fixture with the Reranker under test")
+
+    def test_returns_only_the_hits_it_was_given(self, reranker: Reranker) -> None:
+        async def check() -> None:
+            async with opened(reranker) as r:
+                given = _candidates()
+                hits = await r.rerank(_RERANK_QUERY, given, len(given))
+                chunks = [hit.chunk for hit in hits]
+                assert all(chunk in [hit.chunk for hit in given] for chunk in chunks), (
+                    "every hit returned must hold a Chunk it was given, unchanged"
+                )
+                assert len(chunks) == len(given), "with k to spare, every hit comes back once"
+                assert len({(c.key, c.ordinal) for c in chunks}) == len(chunks), "none twice"
+
+        run(check())
+
+    def test_returns_at_most_k_hits(self, reranker: Reranker) -> None:
+        async def check() -> None:
+            async with opened(reranker) as r:
+                assert len(await r.rerank(_RERANK_QUERY, _candidates(), 2)) == 2
+                assert len(await r.rerank(_RERANK_QUERY, _candidates(), 10)) == 3
+
+        run(check())
+
+    def test_ranks_the_chunk_that_answers_the_query_first(self, reranker: Reranker) -> None:
+        async def check() -> None:
+            async with opened(reranker) as r:
+                hits = await r.rerank(_RERANK_QUERY, _candidates(), 3)
+                assert hits[0].chunk.key.source_id == "rice", (
+                    "the Chunk that answers the query comes first, whatever its retrieval rank"
+                )
+                scores = [hit.score for hit in hits]
+                assert scores == sorted(scores, reverse=True), "hits must be best first"
+
+        run(check())
+
+    def test_no_hits_gives_no_hits(self, reranker: Reranker) -> None:
+        async def check() -> None:
+            async with opened(reranker) as r:
+                assert list(await r.rerank(_RERANK_QUERY, [], 5)) == []
 
         run(check())
 

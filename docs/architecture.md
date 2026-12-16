@@ -60,7 +60,7 @@ Each Connector must name a different Source, or one's removal step would delete 
 Records; the Pipeline refuses two Connectors with the same `source`, and stops a run if a
 Connector yields a Record whose key names another Source.
 
-### Retrieval through a Retriever (tickets 29, 30)
+### Retrieval through a Retriever (tickets 29–32)
 
 Ingestion and retrieval are separate paths. The Pipeline ingests; a **Retriever**
 (`libai/retrieval.py`) answers a query. It owns what used to be the Pipeline's search logic,
@@ -83,6 +83,9 @@ and the `mode` (`SearchMode`) chooses the path:
         │  hybrid: both at once, each for its candidates (at least k)
         └────────────▶ semantic list + keyword list
                          ─▶ reciprocal_rank_fusion(lists, rrf_k) ─▶ top k SearchHits
+
+ with a Reranker, any mode gathers N = max(k, rerank_candidates) instead of k:
+   top N SearchHits ─▶ reranker.rerank(query, hits, k) ─▶ its top k, with its scores
 ```
 
 In **semantic** mode the Retriever embeds the query with the configured
@@ -113,14 +116,32 @@ but now delegate: the Pipeline opens its components and hands the query to its R
 `build_pipeline()` builds that Retriever from the same Embedder and Sinks (the batched
 Embedder when `concurrency > 1`), reading the optional `retrieval:` section. A Pipeline built
 directly, without a Retriever, searches through a default one over its current Embedder and
-Sinks. Either way the search logic lives in the Retriever, so the later retrieval tickets
-(reranking) plug into it instead of growing the Pipeline. The `retrieval:` section holds the
-hybrid settings — the mode is chosen per search, not in the file — and an unknown key is a
+Sinks. Either way the search logic lives in the Retriever, so retrieval features plug into it
+instead of growing the Pipeline. The `retrieval:` section holds the
+hybrid and reranking settings — the mode is chosen per search, not in the file — and an unknown key is a
 `ConfigError`.
 
 Like the components it uses, the Retriever is an async context manager that opens its Embedder and
 Sinks; `search()` assumes they are open (the Pipeline opens its own), and `search_sync()` opens them
 for one call.
+
+**Reranking (ticket 32).** Every mode ranks all the Chunks a Sink holds, with vectors or word
+counts worked out apart from the query: cheap, but blind to how the query's words relate to a
+Chunk's. A `Reranker` (`core/protocols.py`) reads the query and each candidate together — a
+cross-encoder, which runs a model once per (query, Chunk) pair — so it is too slow for the
+whole index and is given only the top `N = max(k, rerank_candidates)` hits of whichever mode
+ran. It returns at most `k` of them, best first, each with its own score; it never adds a Chunk
+(`RerankerContract` checks exactly that). Because the Reranker comes after the mode, it works
+with semantic, keyword and hybrid alike, and the modes know nothing about it. Two
+implementations: `FakeReranker` (`rerankers/fake.py`, the share of the query's words a Chunk
+holds) for tests, and `CrossEncoderReranker` (`rerankers/cross_encoder.py`, sentence-transformers'
+`CrossEncoder`, default `cross-encoder/mmarco-mMiniLMv2-L12-H384-v1`, multilingual).
+
+The Reranker belongs to the Retriever alone, unlike the Embedder and Sinks it shares with the
+Pipeline, so the Pipeline adds its Retriever's Reranker to the components it opens. That means
+ingestion opens it too, which never reranks; so `CrossEncoderReranker` loads its model on the
+first rerank (under a lock, so concurrent first searches load it once), not on open, and
+closing releases it. The Embedder loads on open instead, since every run uses it.
 
 ### Inspecting one Record (ticket 23, ADR 0013)
 
@@ -336,7 +357,7 @@ ended before its first event (`RunNotStarted`).
 ```
 libai/
   core/         models + Protocols + optional BaseComponent      ← depends on nothing in libai
-  connectors/   extractors/   chunkers/   embedders/   sinks/   state/
+  connectors/   extractors/   chunkers/   embedders/   sinks/   state/   rerankers/
                 concrete components                              ← depend on core (and http, for those that use it)
   pipeline.py   ingestion orchestration; search delegates        ← depends on core, report (RunReport) and retrieval
   retrieval.py  the Retriever: query → ranked SearchHits         ← depends on core only
@@ -432,6 +453,7 @@ embedder: {type: fake}
 sinks: [{type: memory, path: .libai/index.json}]
 state: {type: sqlite, path: .libai/state.db}   # or {type: postgres, dsn: "${PG_DSN}"}
 # retrieval: {semantic_candidates: 20, keyword_candidates: 20, rrf_k: 60}   # optional: hybrid search
+#   (add rerank_candidates: 20, reranker: {type: cross_encoder} to rerank)
 ```
 
 The StateStore and the Sinks must persist together. If the state survives a run but a Sink
@@ -472,7 +494,10 @@ An optional `retrieval:` section configures the Retriever. `build_pipeline()` va
 against `RetrievalConfig` — `semantic_candidates` and `keyword_candidates` (positive, default
 20: how many Chunks hybrid search asks each mode for, at least `k`) and `rrf_k` (non-negative,
 default 60: the fusion constant) — and builds the Retriever from the same Embedder and Sinks
-the Pipeline gets; leaving the section out keeps the defaults. The mode is chosen per search
+the Pipeline gets; leaving the section out keeps the defaults. It may also hold a `reranker`
+section, built from its own `Registry` of Rerankers (`fake`, `cross_encoder`) like the `neo4j`
+Sink's `mentions`, and `rerank_candidates` (positive, default 20: how many Chunks the Reranker
+re-scores, at least `k`); without a `reranker`, search does not rerank. The mode is chosen per search
 (`search(..., mode=SearchMode.HYBRID)`, `libai search --mode hybrid`), not in the file. An unknown key is a `ConfigError`, so a typo
 is caught rather than ignored.
 

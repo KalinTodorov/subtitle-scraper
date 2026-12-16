@@ -121,6 +121,9 @@ class Pipeline:
     # -- lifecycle ---------------------------------------------------------
 
     def _components(self) -> list[object]:
+        # The Retriever's Reranker is its own, not shared like its Embedder and Sinks,
+        # so the Pipeline opens it too: search must find it open.
+        reranker = self.retriever.reranker if self.retriever is not None else None
         return [
             *self.connectors,
             self.extractor,
@@ -128,6 +131,7 @@ class Pipeline:
             self.embedder,
             *self.sinks,
             self.state,
+            *([] if reranker is None else [reranker]),
         ]
 
     async def __aenter__(self) -> Self:

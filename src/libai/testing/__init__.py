@@ -6,6 +6,7 @@ from libai.testing.contracts import (
     EmbedderContract,
     ExtractorContract,
     KeywordSearchableContract,
+    RerankerContract,
     SinkContract,
     StateStoreContract,
 )
@@ -16,6 +17,7 @@ __all__ = [
     "EmbedderContract",
     "ExtractorContract",
     "KeywordSearchableContract",
+    "RerankerContract",
     "SinkContract",
     "StateStoreContract",
 ]

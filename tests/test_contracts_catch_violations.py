@@ -35,6 +35,7 @@ from libai.testing import (
     EmbedderContract,
     ExtractorContract,
     KeywordSearchableContract,
+    RerankerContract,
     SinkContract,
     StateStoreContract,
 )
@@ -810,3 +811,102 @@ def test_chunker_contract_measures_size_with_the_chunk_size_hook() -> None:
             ChunkerContract.sample_content(),
             1,
         )
+
+
+class OverlapReranker:
+    """Scores a hit by the query words its Chunk holds; switches break one rule each."""
+
+    def __init__(
+        self,
+        *,
+        rewrite: bool = False,
+        duplicate: bool = False,
+        ignore_k: bool = False,
+        drop_last: bool = False,
+        keep_order: bool = False,
+        worst_first: bool = False,
+        invent: bool = False,
+    ) -> None:
+        self.rewrite, self.duplicate, self.ignore_k = rewrite, duplicate, ignore_k
+        self.drop_last, self.keep_order, self.worst_first = drop_last, keep_order, worst_first
+        self.invent = invent
+
+    async def rerank(self, query: str, hits: Sequence[SearchHit], k: int) -> Sequence[SearchHit]:
+        if self.invent and not hits:
+            text = "An invented answer."
+            chunk = Chunk(
+                key=RecordKey(source="x", source_id="x"),
+                ordinal=0,
+                text=text,
+                position=Position(start=0, end=len(text)),
+            )
+            return [SearchHit(chunk=chunk, score=1.0)]
+        asked = set(query.lower().split())
+        scored = [
+            SearchHit(
+                chunk=hit.chunk, score=float(len(asked & set(hit.chunk.text.lower().split())))
+            )
+            for hit in hits
+        ]
+        if not self.keep_order:
+            scored.sort(key=lambda hit: hit.score, reverse=True)
+        if self.worst_first:  # the best Chunk first, but its score the lowest
+            scored = [
+                SearchHit(chunk=hit.chunk, score=float(rank)) for rank, hit in enumerate(scored)
+            ]
+        if self.rewrite:
+            scored = [
+                SearchHit(chunk=hit.chunk.model_copy(update={"text": "changed"}), score=hit.score)
+                for hit in scored
+            ]
+        if self.duplicate and scored:
+            scored = [scored[0], *scored[:-1]]
+        if self.drop_last:
+            scored = scored[:-1]
+        return scored if self.ignore_k else scored[:k]
+
+
+def test_reranker_contract_accepts_the_well_behaved_fake() -> None:
+    contract = RerankerContract()
+    contract.test_returns_only_the_hits_it_was_given(OverlapReranker())
+    contract.test_returns_at_most_k_hits(OverlapReranker())
+    contract.test_ranks_the_chunk_that_answers_the_query_first(OverlapReranker())
+    contract.test_no_hits_gives_no_hits(OverlapReranker())
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        OverlapReranker(rewrite=True),
+        OverlapReranker(duplicate=True),
+        OverlapReranker(drop_last=True),
+    ],
+    ids=["changes a chunk", "returns one twice", "drops one"],
+)
+def test_reranker_contract_catches_hits_it_was_not_given(broken: OverlapReranker) -> None:
+    with pytest.raises(AssertionError):
+        RerankerContract().test_returns_only_the_hits_it_was_given(broken)
+
+
+def test_reranker_contract_catches_more_than_k_hits() -> None:
+    with pytest.raises(AssertionError):
+        RerankerContract().test_returns_at_most_k_hits(OverlapReranker(ignore_k=True))
+
+
+def test_reranker_contract_catches_a_reranker_that_keeps_retrieval_order() -> None:
+    with pytest.raises(AssertionError):
+        RerankerContract().test_ranks_the_chunk_that_answers_the_query_first(
+            OverlapReranker(keep_order=True)
+        )
+
+
+def test_reranker_contract_catches_scores_that_are_not_best_first() -> None:
+    with pytest.raises(AssertionError, match="best first"):
+        RerankerContract().test_ranks_the_chunk_that_answers_the_query_first(
+            OverlapReranker(worst_first=True)
+        )
+
+
+def test_reranker_contract_catches_hits_invented_from_none() -> None:
+    with pytest.raises(AssertionError):
+        RerankerContract().test_no_hits_gives_no_hits(OverlapReranker(invent=True))

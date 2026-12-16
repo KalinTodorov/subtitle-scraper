@@ -39,6 +39,7 @@ from libai.core import (
     Embedder,
     Extractor,
     MentionFinder,
+    Reranker,
     Sink,
     StateStore,
     Tokenizer,
@@ -63,6 +64,8 @@ from libai.extractors.text import TextExtractor, TextExtractorConfig
 from libai.extractors.txturl import TxtUrlExtractor, TxtUrlExtractorConfig
 from libai.mentions import IndicatorNameMatcher
 from libai.pipeline import Pipeline
+from libai.rerankers.cross_encoder import CrossEncoderReranker, CrossEncoderRerankerConfig
+from libai.rerankers.fake import FakeReranker, FakeRerankerConfig
 from libai.retrieval import RetrievalConfig, Retriever
 from libai.sinks.memory import MemorySink, MemorySinkConfig
 from libai.sinks.neo4j import Neo4jSink, Neo4jSinkConfig
@@ -132,6 +135,8 @@ SINKS: Registry[Sink] = Registry("sink")
 #: What finds the Indicators a Record's text mentions, for a graph Sink.
 MENTION_FINDERS: Registry[MentionFinder] = Registry("mentions")
 STATE_STORES: Registry[StateStore] = Registry("state")
+#: What re-scores search candidates, named in the `retrieval:` section.
+RERANKERS: Registry[Reranker] = Registry("reranker")
 
 
 class ExtractorRouterConfig(ComponentConfig):
@@ -253,6 +258,26 @@ MENTION_FINDERS.register("indicator_names", IndicatorNameMatcherConfig, _build_i
 STATE_STORES.register("memory", MemoryStateStoreConfig, MemoryStateStore)
 STATE_STORES.register("sqlite", SqliteStateStoreConfig, SqliteStateStore)
 STATE_STORES.register("postgres", PostgresStateStoreConfig, PostgresStateStore)
+RERANKERS.register("fake", FakeRerankerConfig, FakeReranker)
+RERANKERS.register("cross_encoder", CrossEncoderRerankerConfig, CrossEncoderReranker)
+
+
+class _RetrievalSection(RetrievalConfig):
+    """The `retrieval:` section: the Retriever's own config, plus an optional `reranker`."""
+
+    reranker: dict[str, Any] | None = None
+
+
+def _build_retriever(
+    section: Mapping[str, Any] | None, embedder: Embedder, sinks: list[Sink]
+) -> Retriever:
+    try:
+        config = _RetrievalSection.model_validate(section or {})
+    except ValidationError as exc:
+        raise ConfigError(f"retrieval: {exc}") from exc
+    reranker = None if config.reranker is None else RERANKERS.create(config.reranker)
+    own = RetrievalConfig.model_validate(config.model_dump(exclude={"reranker"}))
+    return Retriever(embedder=embedder, sinks=sinks, config=own, reranker=reranker)
 
 
 # -- the config file ----------------------------------------------------------
@@ -274,9 +299,10 @@ class PipelineConfig(BaseModel):
     embedder: Spec
     sinks: list[Spec] = Field(min_length=1)
     state: Spec = Field(default_factory=lambda: {"type": "memory"})
-    #: How search retrieves (the Retriever): hybrid candidate counts and the fusion
-    #: constant. Optional: leaving it out keeps the defaults. Its own keys are checked
-    #: by RetrievalConfig when the Pipeline is built.
+    #: How search retrieves (the Retriever): hybrid candidate counts, the fusion
+    #: constant, and an optional `reranker` section. Optional: leaving it out keeps the
+    #: defaults, without reranking. Its own keys are checked by RetrievalConfig (and the
+    #: reranker's by its component) when the Pipeline is built.
     retrieval: Spec | None = None
     #: How libai_server answers questions (ADR 0005). Kept here so one file configures
     #: both, but the library never reads or builds it: the server does.
@@ -361,10 +387,7 @@ def build_pipeline(config: PipelineConfig | Mapping[str, Any] | Path) -> Pipelin
     # search alike; the chunker still counts tokens with the unwrapped embedder.
     pipeline_embedder = embedder if config.concurrency == 1 else BatchingEmbedder(embedder)
     sinks = [SINKS.create(spec) for spec in config.sinks]
-    try:
-        retrieval = RetrievalConfig.model_validate(config.retrieval or {})
-    except ValidationError as exc:
-        raise ConfigError(f"retrieval: {exc}") from exc
+    retriever = _build_retriever(config.retrieval, pipeline_embedder, sinks)
     return Pipeline(
         connectors=[CONNECTORS.create(spec) for spec in config.sources],
         extractor=EXTRACTORS.create(config.extractor),
@@ -373,5 +396,5 @@ def build_pipeline(config: PipelineConfig | Mapping[str, Any] | Path) -> Pipelin
         sinks=sinks,
         state=STATE_STORES.create(config.state),
         concurrency=config.concurrency,
-        retriever=Retriever(embedder=pipeline_embedder, sinks=sinks, config=retrieval),
+        retriever=retriever,
     )

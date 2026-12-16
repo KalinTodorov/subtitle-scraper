@@ -65,8 +65,12 @@ A destination that holds indexed **Chunks** or the relationships between Records
 _Avoid_: index (one kind of Sink), store, target
 
 **Retriever**:
-The part that turns a query into ranked **Chunks**: in semantic mode with the configured Embedder and the first Searchable **Sink**, in keyword mode with the first KeywordSearchable Sink (exact words, BM25, no Embedder); in hybrid mode with both, their candidate lists fused by rank (Reciprocal Rank Fusion). Hybrid is its default mode when a Sink searches by keyword. It is separate from the Pipeline, which ingests; the Pipeline's search helpers delegate to it, and later retrieval features (fusion, reranking) plug into it.
+The part that turns a query into ranked **Chunks**: in semantic mode with the configured Embedder and the first Searchable **Sink**, in keyword mode with the first KeywordSearchable Sink (exact words, BM25, no Embedder); in hybrid mode with both, their candidate lists fused by rank (Reciprocal Rank Fusion). Hybrid is its default mode when a Sink searches by keyword. Given a **Reranker**, it re-scores the top candidates of whichever mode ran. It is separate from the Pipeline, which ingests; the Pipeline's search helpers delegate to it.
 _Avoid_: search engine, query engine
+
+**Reranker**:
+What re-scores the few candidate **Chunks** a **Retriever** found, reading the query and each Chunk together (a cross-encoder), and returns the best of them. It only reorders and cuts: it never adds a Chunk retrieval did not find.
+_Avoid_: re-ranker, second-stage retriever
 
 **Ingestion Run**:
 One execution that reads **Records** from one or more **Sources** and brings the indexes in line with them. Unchanged Records are skipped, changed Records are replaced whole, and Records gone from their Source are removed, unless the run fetched that Source **Narrowed**.

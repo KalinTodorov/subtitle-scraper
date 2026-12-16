@@ -148,6 +148,24 @@ class KeywordSearchable(Protocol):
         ...
 
 
+class Reranker(Protocol):
+    """Re-scores search candidates by reading the query and each Chunk together.
+
+    A Searchable or KeywordSearchable Sink ranks every Chunk it holds cheaply,
+    by vectors or words computed apart from the query. A Reranker is slower and
+    sees only the few candidates retrieval already found, so it can afford to
+    read each one with the query (a cross-encoder, say) and put the best first.
+    """
+
+    async def rerank(self, query: str, hits: Sequence[SearchHit], k: int) -> Sequence[SearchHit]:
+        """At most `k` of `hits`, best first for `query`, each scored by this Reranker.
+
+        It only reorders and cuts: every hit returned is one it was given (same
+        Chunk, new score), none twice, and it returns `min(k, len(hits))` of them.
+        """
+        ...
+
+
 @runtime_checkable
 class Inspectable(Protocol):
     """A Sink that can list what it holds for one Record, for the Record inspector."""

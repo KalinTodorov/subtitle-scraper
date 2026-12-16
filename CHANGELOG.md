@@ -69,6 +69,15 @@ the same version with `uv version X.Y.Z`, commit, then tag `vX.Y.Z` and push the
   found by both modes appears once, scored by its fused RRF score. The `retrieval:` section
   sets `semantic_candidates`, `keyword_candidates` (each at least `k`) and `rrf_k` (default
   60); `Retriever` takes them as `config=RetrievalConfig(...)` (exported from `libai`).
+- Reranking: a `Reranker` Protocol (`rerank(query, hits, k)`, exported from `libai`),
+  checked by `RerankerContract`: it returns only hits it was given, at most `k`, best first.
+  A deterministic `fake` Reranker (query-word overlap) for tests, and a `cross_encoder`
+  Reranker (the `sentence-transformers` extra; default
+  `cross-encoder/mmarco-mMiniLMv2-L12-H384-v1`, small and multilingual) that reads the query
+  and each Chunk together. `retrieval: {reranker: {type: cross_encoder}}` makes every search,
+  in every mode, gather `rerank_candidates` Chunks (default 20, at least `k`) and return the
+  Reranker's top `k`, scored by it; leaving `reranker` out skips reranking. `Retriever` takes
+  one as `reranker=`. The model loads on the first rerank, so ingestion never loads it.
 
 ### Changed
 

@@ -5,11 +5,12 @@ embeds the query with the configured Embedder, then asks the first Searchable
 Sink for the nearest Chunks; in keyword mode it asks the first KeywordSearchable
 Sink for the Chunks whose words match, with no embedder involved; in hybrid mode
 it does both and fuses the two candidate lists by rank (Reciprocal Rank Fusion).
-The Pipeline delegates its search helpers here, so later retrieval features
-(reranking) plug into the Retriever instead of growing the Pipeline.
+Given a Reranker, it then re-scores the top candidates of whichever mode ran and
+returns the Reranker's best. The Pipeline delegates its search helpers here, so
+retrieval features plug into the Retriever instead of growing the Pipeline.
 
 Like the components it uses, the Retriever is an async context manager that
-opens its Embedder and Sinks. `search()` assumes they are already open (the
+opens its Embedder, Sinks and Reranker. `search()` assumes they are already open (the
 Pipeline opens its own components before delegating); `search_sync()` opens
 them for the duration of one call.
 """
@@ -30,6 +31,7 @@ from libai.core import (
     Embedder,
     KeywordSearchable,
     RecordKey,
+    Reranker,
     Searchable,
     SearchFilters,
     SearchHit,
@@ -44,18 +46,22 @@ class SearchUnavailableError(RuntimeError):
 
 
 class RetrievalConfig(ComponentConfig):
-    """The `retrieval:` section of the YAML: how hybrid search gathers and fuses.
+    """The `retrieval:` section of the YAML: how hybrid search gathers and fuses, and
+    how many candidates a Reranker re-scores.
 
     Hybrid search asks semantic search for `semantic_candidates` Chunks and
     keyword search for `keyword_candidates` (each at least the `k` asked for),
     then fuses the two lists by rank with the constant `rrf_k`. 60 is the value
-    the RRF paper (Cormack et al., 2009) found robust. An unknown key is an
-    error rather than a silent typo.
+    the RRF paper (Cormack et al., 2009) found robust. With a Reranker, the
+    search gathers `rerank_candidates` Chunks (at least `k`) for it to re-score;
+    without one, `rerank_candidates` is unused. An unknown key is an error
+    rather than a silent typo.
     """
 
     semantic_candidates: PositiveInt = 20
     keyword_candidates: PositiveInt = 20
     rrf_k: NonNegativeInt = 60
+    rerank_candidates: PositiveInt = 20
 
 
 def reciprocal_rank_fusion(rankings: Sequence[Sequence[SearchHit]], rrf_k: int) -> list[SearchHit]:
@@ -81,7 +87,8 @@ def reciprocal_rank_fusion(rankings: Sequence[Sequence[SearchHit]], rrf_k: int) 
 
 class Retriever:
     """Turns a query into ranked SearchHits: by meaning with an Embedder and a
-    Searchable Sink, or by exact words with a KeywordSearchable Sink.
+    Searchable Sink, or by exact words with a KeywordSearchable Sink, then
+    optionally re-scored by a Reranker.
 
     Use it as `async with retriever:` to keep its components open across several
     searches. `search()` also works on components the caller has already opened;
@@ -92,6 +99,8 @@ class Retriever:
     here, so enter such a Retriever yourself only when the Pipeline is not open
     (entering it twice would open the same components twice). A Retriever you
     build over other components owns them: open it, or open them, before search.
+    The Reranker is the Retriever's alone; a Pipeline opens its Retriever's
+    Reranker with its own components.
     """
 
     def __init__(
@@ -100,10 +109,13 @@ class Retriever:
         embedder: Embedder,
         sinks: Sequence[Sink],
         config: RetrievalConfig | None = None,
+        reranker: Reranker | None = None,
     ) -> None:
         self.embedder = embedder
         self.sinks = tuple(sinks)
         self.config = config if config is not None else RetrievalConfig()
+        #: Re-scores the candidates each search finds; None returns them as found.
+        self.reranker = reranker
         self._stack: AsyncExitStack | None = None
 
     # -- lifecycle ---------------------------------------------------------
@@ -111,7 +123,7 @@ class Retriever:
     async def __aenter__(self) -> Self:
         if self._stack is not None:
             raise RuntimeError("Retriever is already open")
-        self._stack = await open_components([self.embedder, *self.sinks])
+        self._stack = await open_components(self.components())
         return self
 
     async def __aexit__(
@@ -123,6 +135,11 @@ class Retriever:
         stack, self._stack = self._stack, None
         if stack is not None:
             await stack.aclose()
+
+    def components(self) -> list[object]:
+        """What this Retriever opens: its Embedder, its Sinks and its Reranker, if any."""
+        reranker = [] if self.reranker is None else [self.reranker]
+        return [self.embedder, *self.sinks, *reranker]
 
     # -- retrieval ---------------------------------------------------------
 
@@ -146,10 +163,24 @@ class Retriever:
         ranks by the query's exact words (BM25), needing no Embedder; hybrid mode
         runs both and fuses their candidates by rank, so a hit's score is its
         fused RRF score. Without a mode, the Retriever's `default_mode` answers.
-        The Embedder and Sinks must be open: enter the Retriever, or open them
+
+        With a Reranker, the mode gathers `rerank_candidates` Chunks (at least
+        `k`) and the Reranker returns its best `k` of them, scored by it.
+        The components must be open: enter the Retriever, or open them
         yourself, as the Pipeline does before it delegates here.
         """
         mode = self.default_mode if mode is None else SearchMode(mode)
+        if self.reranker is None:
+            return await self._candidates(query, k, filters, mode)
+        candidates = await self._candidates(
+            query, max(k, self.config.rerank_candidates), filters, mode
+        )
+        return await self.reranker.rerank(query, candidates, k)
+
+    async def _candidates(
+        self, query: str, k: int, filters: SearchFilters | None, mode: SearchMode
+    ) -> Sequence[SearchHit]:
+        """The `k` best Chunks by `mode` alone, before any reranking."""
         if mode is SearchMode.KEYWORD:
             return await self._keyword_index().search_text(query, k, filters)
         if mode is SearchMode.HYBRID:

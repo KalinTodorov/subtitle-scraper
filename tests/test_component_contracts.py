@@ -14,7 +14,16 @@ from libai.chunkers.recursive import RecursiveTokenChunker, RecursiveTokenChunke
 from libai.chunkers.router import ChunkerRouter
 from libai.chunkers.whole import WholeRecordChunker, WholeRecordChunkerConfig
 from libai.connectors.files import FileConnector, FileConnectorConfig
-from libai.core import Chunker, Connector, Embedder, Extractor, Record, Sink, StateStore
+from libai.core import (
+    Chunker,
+    Connector,
+    Embedder,
+    Extractor,
+    Record,
+    Reranker,
+    Sink,
+    StateStore,
+)
 from libai.embedders.batching import BatchingEmbedder
 from libai.embedders.fake import FakeEmbedder, FakeEmbedderConfig
 from libai.embedders.sentence_transformers import (
@@ -27,6 +36,8 @@ from libai.extractors.pymupdf import PyMuPdfExtractor, PyMuPdfExtractorConfig
 from libai.extractors.router import ExtractorRouter
 from libai.extractors.text import TextExtractor, TextExtractorConfig
 from libai.extractors.txturl import TxtUrlExtractor, TxtUrlExtractorConfig
+from libai.rerankers.cross_encoder import CrossEncoderReranker, CrossEncoderRerankerConfig
+from libai.rerankers.fake import FakeReranker, FakeRerankerConfig
 from libai.sinks.memory import MemorySink, MemorySinkConfig
 from libai.state.memory import MemoryStateStore, MemoryStateStoreConfig
 from libai.state.sqlite import SqliteStateStore, SqliteStateStoreConfig
@@ -36,6 +47,7 @@ from libai.testing import (
     EmbedderContract,
     ExtractorContract,
     KeywordSearchableContract,
+    RerankerContract,
     SinkContract,
     StateStoreContract,
 )
@@ -167,6 +179,22 @@ class TestSentenceTransformerEmbedder(EmbedderContract):
             "sentence_transformers", reason="needs the optional extra libai[sentence-transformers]"
         )
         return SentenceTransformerEmbedder(SentenceTransformerEmbedderConfig(batch_size=2))
+
+
+class TestFakeReranker(RerankerContract):
+    @pytest.fixture
+    def reranker(self) -> Reranker:
+        return FakeReranker(FakeRerankerConfig())
+
+
+@pytest.mark.model
+class TestCrossEncoderReranker(RerankerContract):
+    @pytest.fixture
+    def reranker(self) -> Reranker:
+        pytest.importorskip(
+            "sentence_transformers", reason="needs the optional extra libai[sentence-transformers]"
+        )
+        return CrossEncoderReranker(CrossEncoderRerankerConfig(batch_size=2))
 
 
 class TestTextExtractor(ExtractorContract):

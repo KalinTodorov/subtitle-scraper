@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 import pytest
@@ -11,6 +11,7 @@ from test_filtered_search import Catalog
 
 from libai import ConfigError, build_pipeline
 from libai.chunkers.fixed import FixedSizeChunker, FixedSizeChunkerConfig
+from libai.config import RERANKERS
 from libai.core import (
     Chunk,
     EmbeddedChunk,
@@ -26,6 +27,7 @@ from libai.core import (
 from libai.embedders.fake import FakeEmbedder, FakeEmbedderConfig
 from libai.extractors.text import TextExtractor, TextExtractorConfig
 from libai.pipeline import Pipeline
+from libai.rerankers.fake import FakeReranker, FakeRerankerConfig
 from libai.retrieval import RetrievalConfig, Retriever, SearchUnavailableError
 from libai.sinks.memory import MemorySink, MemorySinkConfig
 from libai.state.memory import MemoryStateStore, MemoryStateStoreConfig
@@ -456,3 +458,137 @@ def test_pipeline_search_defaults_to_hybrid_over_a_keyword_sink(tmp_path: Path) 
 
     assert default == hybrid
     assert default[0].chunk.key.source_id == "rice.txt"
+
+
+# -- reranking -----------------------------------------------------------------
+
+#: Every Chunk holds "rice", so each mode finds all three; retrieval ranks "harvest" first,
+#: since it says "rice" most often.
+RICE_TEXTS = {
+    "harvest": "Rice harvest: rice yields and rice prices.",
+    "roads": "Rice reaches markets on rural roads.",
+    "stocks": "Rice stocks were counted.",
+}
+
+
+class Favouring:
+    """A Reranker that puts the Chunks holding `word` first, noting how many hits it got."""
+
+    def __init__(self, word: str) -> None:
+        self.word = word
+        self.given: list[int] = []
+
+    async def rerank(self, query: str, hits: Sequence[SearchHit], k: int) -> Sequence[SearchHit]:
+        self.given.append(len(hits))
+        scored = [
+            SearchHit(chunk=hit.chunk, score=float(self.word in hit.chunk.text.lower()))
+            for hit in hits
+        ]
+        return sorted(scored, key=lambda hit: hit.score, reverse=True)[:k]
+
+
+@pytest.mark.parametrize("mode", list(SearchMode))
+async def test_a_reranker_puts_its_best_candidate_first_in_every_mode(mode: SearchMode) -> None:
+    embedder = FakeEmbedder(FakeEmbedderConfig())
+    sink = MemorySink(MemorySinkConfig())
+    async with embedder, sink:
+        await fill(sink, embedder, RICE_TEXTS)
+        plain = Retriever(embedder=embedder, sinks=[sink])
+        reranked = Retriever(embedder=embedder, sinks=[sink], reranker=Favouring("roads"))
+        before = await plain.search("rice", k=1, mode=mode)
+        after = await reranked.search("rice", k=1, mode=mode)
+
+    assert [hit.chunk.key.source_id for hit in before] == ["harvest"]
+    assert [hit.chunk.key.source_id for hit in after] == ["roads"], (
+        "the reranker reads past the k retrieval would have returned"
+    )
+    assert after[0].score == 1.0, "a reranked hit carries the reranker's score"
+
+
+@pytest.mark.parametrize("mode", list(SearchMode))
+async def test_the_reranker_gets_the_configured_number_of_candidates(mode: SearchMode) -> None:
+    embedder = FakeEmbedder(FakeEmbedderConfig())
+    sink = MemorySink(MemorySinkConfig())
+    reranker = Favouring("roads")
+    async with embedder, sink:
+        await fill(sink, embedder, RICE_TEXTS)
+        retriever = Retriever(
+            embedder=embedder,
+            sinks=[sink],
+            reranker=reranker,
+            config=RetrievalConfig(rerank_candidates=2),
+        )
+        hits = await retriever.search("rice", k=1, mode=mode)
+        await retriever.search("rice", k=3, mode=mode)
+
+    assert reranker.given == [2, 3], "rerank_candidates of them, but never fewer than k"
+    assert len(hits) == 1
+
+
+def test_the_retrieval_section_can_name_a_reranker(tmp_path: Path) -> None:
+    retrieval = {"rerank_candidates": 7, "reranker": {"type": "fake"}}
+    pipeline = build_pipeline({**search_config(tmp_path / "index.json"), "retrieval": retrieval})
+
+    assert isinstance(pipeline.retriever, Retriever)
+    assert isinstance(pipeline.retriever.reranker, FakeReranker)
+    assert pipeline.retriever.config.rerank_candidates == 7
+
+    pipeline.run_sync()
+    hits = pipeline.search_sync("rural roads markets", k=2)
+    assert hits[0].chunk.key.source_id == "roads.txt"
+    assert hits[0].score == 1.0, "the FakeReranker's score: every query word is in the Chunk"
+
+
+def test_leaving_out_the_reranker_skips_reranking(tmp_path: Path) -> None:
+    pipeline = build_pipeline({**search_config(tmp_path / "index.json"), "retrieval": {}})
+
+    assert isinstance(pipeline.retriever, Retriever)
+    assert pipeline.retriever.reranker is None
+
+
+@pytest.mark.parametrize(
+    "reranker",
+    [{"type": "nonesuch"}, {"type": "fake", "modle": "x"}, {}],
+    ids=["unknown type", "unknown key", "no type"],
+)
+def test_a_bad_reranker_section_is_rejected(tmp_path: Path, reranker: dict[str, str]) -> None:
+    config = {**search_config(tmp_path / "index.json"), "retrieval": {"reranker": reranker}}
+
+    with pytest.raises(ConfigError, match="reranker"):
+        build_pipeline(config)
+
+
+class MustBeOpen(FakeReranker):
+    """A FakeReranker that refuses to rerank unless it has been opened."""
+
+    opened = 0
+    closed = 0
+
+    async def open(self) -> None:
+        MustBeOpen.opened += 1
+
+    async def close(self) -> None:
+        MustBeOpen.closed += 1
+
+    async def rerank(self, query: str, hits: Sequence[SearchHit], k: int) -> Sequence[SearchHit]:
+        assert MustBeOpen.opened > MustBeOpen.closed, "rerank before open"
+        return await super().rerank(query, hits, k)
+
+
+@pytest.fixture
+def must_be_open() -> Iterator[str]:
+    MustBeOpen.opened = MustBeOpen.closed = 0
+    RERANKERS.register("must_be_open", FakeRerankerConfig, MustBeOpen)
+    yield "must_be_open"
+    RERANKERS.unregister("must_be_open")
+
+
+def test_the_pipeline_opens_its_retrievers_reranker(tmp_path: Path, must_be_open: str) -> None:
+    retrieval = {"reranker": {"type": must_be_open}}
+    pipeline = build_pipeline({**search_config(tmp_path / "index.json"), "retrieval": retrieval})
+    pipeline.run_sync()
+    MustBeOpen.opened = MustBeOpen.closed = 0
+
+    pipeline.search_sync("rural roads", k=1)
+
+    assert (MustBeOpen.opened, MustBeOpen.closed) == (1, 1)

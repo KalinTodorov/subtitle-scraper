@@ -81,7 +81,18 @@ sinks:
 # semantic|keyword|hybrid`); without one it is hybrid when a Sink searches by keyword (the
 # memory Sink does), semantic otherwise. Hybrid asks each mode for its candidates (at least
 # the k asked for) and fuses the two lists by rank (Reciprocal Rank Fusion) with rrf_k.
-# retrieval: {semantic_candidates: 20, keyword_candidates: 20, rrf_k: 60}
+# A reranker re-scores the top rerank_candidates Chunks of any mode, reading the query and
+# each Chunk together, and returns its best k (cross_encoder needs
+# libai[sentence-transformers]; its model, about 470 MB, downloads on the first search):
+# retrieval:
+#   semantic_candidates: 20
+#   keyword_candidates: 20
+#   rrf_k: 60
+#   rerank_candidates: 20
+#   reranker:
+#     type: cross_encoder
+#     model: cross-encoder/mmarco-mMiniLMv2-L12-H384-v1
+#     batch_size: 32
 # How libai-server answers questions from retrieved Chunks (the library ignores this).
 # The key comes only from OPENROUTER_API_KEY in the environment or .env, never from here.
 # Leave the section out for the default free model; free model ids end in `:free`
