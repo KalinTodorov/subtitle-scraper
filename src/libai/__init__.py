@@ -4,8 +4,16 @@ The public API: build a Pipeline (or one Connector) from config, run it, search 
 one Record and its neighbourhood in the graph, and the events a run sends its observers.
 """
 
-from libai.config import ConfigError, PipelineConfig, build_connector, build_pipeline, load_config
+from libai.config import (
+    ConfigError,
+    PipelineConfig,
+    build_connector,
+    build_pipeline,
+    connector_config_model,
+    load_config,
+)
 from libai.core import (
+    Choosable,
     Chunk,
     ChunksIndexed,
     Connector,
@@ -43,6 +51,7 @@ from libai.report import RunReport
 from libai.retrieval import RetrievalConfig, Retriever, SearchUnavailableError
 
 __all__ = [
+    "Choosable",
     "Chunk",
     "ChunksIndexed",
     "ConfigError",
@@ -84,5 +93,6 @@ __all__ = [
     "StageStarted",
     "build_connector",
     "build_pipeline",
+    "connector_config_model",
     "load_config",
 ]

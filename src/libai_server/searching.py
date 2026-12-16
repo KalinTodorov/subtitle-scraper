@@ -51,7 +51,7 @@ class SearchChoice:
     @property
     def score_meaning(self) -> str:
         """What a hit's score is in this search, for the page to say."""
-        return "the Reranker's score" if self.rerank else _SCORES[self.mode]
+        return "Reranker's score" if self.rerank else _SCORES[self.mode]
 
     @property
     def label(self) -> str:

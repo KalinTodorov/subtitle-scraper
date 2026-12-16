@@ -36,8 +36,11 @@ class AnswerError(Exception):
 class Provider(Protocol):
     """An LLM that completes a prompt under a system instruction."""
 
-    async def complete(self, system: str, prompt: str) -> str:
-        """The model's reply. Raises AnswerError when there is none."""
+    async def complete(self, system: str, prompt: str, model: str | None = None) -> str:
+        """The reply of `model`, or of the provider's own when None.
+
+        Raises AnswerError when there is none.
+        """
         ...
 
 
@@ -67,14 +70,23 @@ class Answer:
 
 
 class Answerer:
-    """Answers a question from the Chunks a search returned, through `provider`."""
+    """Answers a question from the Chunks a search returned, through `provider`.
 
-    def __init__(self, provider: Provider) -> None:
+    `models` are the models a question may pick, the first being the default; with
+    none, the provider's own model answers and none can be picked.
+    """
+
+    def __init__(self, provider: Provider, models: Sequence[str] = ()) -> None:
         self.provider = provider
+        self.models = tuple(models)
 
-    async def answer(self, question: str, chunks: Sequence[SearchHit]) -> Answer:
-        """Raises AnswerError when the provider has no reply."""
-        reply = await self.provider.complete(SYSTEM_PROMPT, prompt(question, chunks))
+    async def answer(
+        self, question: str, chunks: Sequence[SearchHit], model: str | None = None
+    ) -> Answer:
+        """Raises AnswerError when the provider has no reply, or `model` is not offered."""
+        if model is not None and model not in self.models:
+            raise AnswerError(f"Model {model!r} is not offered: pick one of the list")
+        reply = await self.provider.complete(SYSTEM_PROMPT, prompt(question, chunks), model)
         return Answer(question=question, parts=_parts(reply, chunks), chunks=chunks)
 
 

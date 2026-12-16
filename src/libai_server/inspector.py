@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from urllib.parse import quote
 
-from libai import Chunk, Content, RecordKey, Section
+from libai import Chunk, Content, RecordKey, RecordState, Section
 
 
 def record_url(key: RecordKey) -> str:
@@ -70,3 +70,32 @@ def _cut_section(section: Section, chunks: Sequence[Chunk]) -> CutSection:
     if written_to < end:
         pieces.append(section.text[written_to - start :])
     return CutSection(section, tuple(pieces))
+
+
+#: Metadata keys a Record's title is read from, first found wins: a Document's title,
+#: an indicator's name.
+TITLE_KEYS = ("title", "name")
+
+
+@dataclass(frozen=True)
+class RecordSummary:
+    """One line of the Records page: a Record's title and date, from its kept metadata."""
+
+    key: RecordKey
+    #: None when the metadata names none (a file, or state kept before Records were).
+    title: str | None
+    #: The Document's own date (`date`, as the filter fields read it), else when it
+    #: was last fetched; `fetched` says which.
+    day: str | None
+    fetched: bool
+
+    @classmethod
+    def of(cls, state: RecordState) -> RecordSummary:
+        record = state.record
+        if record is None:
+            return cls(state.key, None, None, fetched=False)
+        title = next((str(record.metadata[k]) for k in TITLE_KEYS if record.metadata.get(k)), None)
+        dated = record.metadata.get("date")
+        if dated:
+            return cls(state.key, title, str(dated)[:10], fetched=False)
+        return cls(state.key, title, record.provenance.fetched_at.date().isoformat(), fetched=True)

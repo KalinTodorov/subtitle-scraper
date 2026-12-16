@@ -35,10 +35,16 @@ from libai import (
 )
 from libai_server.answering import Answer, Answerer, AnswerError
 from libai_server.graph import elements, graph_url
-from libai_server.inspector import cut, record_url
+from libai_server.inspector import RecordSummary, cut, record_url
 from libai_server.live import Launch, RunInProgress, Runner, RunNotStarted
+from libai_server.openrouter import is_free
 from libai_server.searching import SearchChoice
-from libai_server.starting import RunRequestError, chosen_connectors
+from libai_server.starting import (
+    ChoiceCache,
+    RunRequestError,
+    chosen_connectors,
+    narrowing_fields,
+)
 from libai_server.view import STAGES, RunView
 
 TEMPLATES = Path(__file__).parent / "templates"
@@ -66,6 +72,7 @@ def create_app(
     in a Source's section.
     """
     runner = Runner()
+    choices = ChoiceCache(pipeline)
     # build_pipeline makes one Connector per `sources:` section, in order.
     sections = (
         {}
@@ -85,6 +92,7 @@ def create_app(
     templates = Jinja2Templates(directory=TEMPLATES)
     templates.env.globals["stages"] = STAGES
     templates.env.globals["record_url"] = record_url
+    templates.env.globals["is_free"] = is_free
     templates.env.globals["graph_url"] = graph_url
 
     @app.get("/", response_class=HTMLResponse)
@@ -104,7 +112,19 @@ def create_app(
         context = {
             "reports": reports,
             "live_ids": live_ids,
-            "sources": [(c.source, c.source in sections) for c in pipeline.connectors],
+            "sources": [
+                {
+                    "name": c.source,
+                    "type": sections.get(c.source, {}).get("type"),
+                    "narrowable": c.source in sections,
+                    "fields": (
+                        narrowing_fields(c.source, sections[c.source], await choices.of(c.source))
+                        if c.source in sections
+                        else []
+                    ),
+                }
+                for c in pipeline.connectors
+            ],
             "error": error,
         }
         return templates.TemplateResponse(request, "history.html", context, status_code=status_code)
@@ -188,10 +208,12 @@ def create_app(
         country: str = "",
         language: str = "",
         document_type: str = "",
+        model: str = "",
     ) -> HTMLResponse:
         """An answer to a question from the Chunks a search finds, citing them by number.
 
-        Each citation links to its Chunk below the answer, and each Chunk to its
+        `model` picks one of the Answerer's models; empty is its first. Each
+        citation links to its Chunk below the answer, and each Chunk to its
         Record. A provider that fails (rate-limited, unreachable, refusing) or a
         Pipeline that cannot search says so on the page; the server goes on.
         """
@@ -199,6 +221,8 @@ def create_app(
         result: Answer | None = None
         error: str | None = None
         searched = False
+        models = answerer.models if answerer is not None else ()
+        chosen = model or (models[0] if models else "")
         if q.strip():
             if answerer is None:
                 error = NO_ANSWERER
@@ -207,7 +231,7 @@ def create_app(
                     hits = await pipeline.search(q, k=k, filters=filters)
                     searched = True
                     if hits:
-                        result = await answerer.answer(q, hits)
+                        result = await answerer.answer(q, hits, chosen or None)
                 except (SearchUnavailableError, EmbedderMismatchError, AnswerError) as exc:
                     error = str(exc)
         return templates.TemplateResponse(
@@ -219,6 +243,8 @@ def create_app(
                 "country": country,
                 "language": language,
                 "document_type": document_type,
+                "models": models,
+                "model": chosen,
                 "answer": result,
                 "searched": searched,
                 "error": error,
@@ -301,10 +327,16 @@ def create_app(
 
     @app.get("/records", response_class=HTMLResponse)
     async def records(request: Request) -> HTMLResponse:
-        """Every Record the StateStore knows, by Source, each linked to the inspector."""
-        by_source: dict[str, list[RecordKey]] = {}
-        for key in await pipeline.record_keys():
-            by_source.setdefault(key.source, []).append(key)
+        """Every Record the StateStore knows, by Source, newest first, each linked to the inspector.
+
+        Each shows its title and date from the metadata the StateStore kept;
+        no Source is asked.
+        """
+        by_source: dict[str, list[RecordSummary]] = {}
+        for state in await pipeline.record_states():
+            by_source.setdefault(state.key.source, []).append(RecordSummary.of(state))
+        for summaries in by_source.values():
+            summaries.sort(key=lambda s: s.day or "", reverse=True)
         return templates.TemplateResponse(request, "records.html", {"by_source": by_source})
 
     @app.get("/records/{source}/{source_id:path}", response_class=HTMLResponse)

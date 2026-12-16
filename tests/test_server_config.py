@@ -61,6 +61,17 @@ def test_without_a_section_openrouter_answers_with_a_free_model(
     assert model_of({"model": "qwen/qwen3-8b:free"}) == "qwen/qwen3-8b:free", "type defaults"
 
 
+def test_the_answerer_offers_the_section_models_starting_with_its_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OPENROUTER_API_KEY", KEY)
+    answerer = build_answerer({"model": "b", "models": ["a", "b"]}, env_file=None)
+    assert answerer is not None and answerer.models == ("b", "a")
+    default = build_answerer(None, env_file=None)
+    assert default is not None and default.models[0] == DEFAULT_MODEL
+    assert any("deepseek" in model for model in default.models)
+
+
 def test_the_key_may_come_from_a_dotenv_file(tmp_path: Path) -> None:
     env_file = tmp_path / ".env"
     env_file.write_text(f"OPENROUTER_API_KEY={KEY}\n")

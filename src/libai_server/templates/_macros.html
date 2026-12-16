@@ -11,9 +11,9 @@
 {% if report.narrowed %}<span class="narrowed">narrowed: {{ report.narrowed | join(", ") }} (nothing of theirs removed)</span>{% endif %}
 {%- endmacro %}
 
-{% macro retry_button(report) -%}
+{% macro retry_button(report, small=False) -%}
 <form method="post" action="/runs/{{ report.run_id }}/retry" class="inline">
-  <button>Retry {{ report.failed | length }} Failed Record{{ "s" if report.failed | length != 1 }}</button>
+  <button{% if small %} class="small"{% endif %}>↻ Retry {{ report.failed | length }} Failed Record{{ "s" if report.failed | length != 1 }}</button>
 </form>
 {%- endmacro %}
 
@@ -23,18 +23,59 @@
 {{ report.failed | length }} failed; {{ report.chunks }} chunks written
 {%- endmacro %}
 
+{#- One segment per outcome, each as wide as its share of the Records seen so far. -#}
+{% macro outcome_bar(report, in_progress=0, thin=False) -%}
+{%- set parts = [
+  ("ingested", report.ingested, "ingested"),
+  ("same", report.same_content, "same content"),
+  ("skipped", report.skipped, "skipped"),
+  ("removed", report.removed, "removed"),
+  ("failed", report.failed | length, "failed"),
+  ("progress", in_progress, "in progress"),
+] -%}
+<div class="bar{% if thin %} thin{% endif %}" role="img" aria-label="{{ counts(report) }}">
+  {%- for cls, n, label in parts if n %}<span class="c-{{ cls }}" style="flex: {{ n }}" title="{{ n }} {{ label }}"></span>{% endfor -%}
+</div>
+{%- endmacro %}
+
 {% macro summary(view, live, oob=False) -%}
-<p id="summary"{% if oob %} hx-swap-oob="true"{% endif %}>
-  {{ run_status(view.report, live) }}. {{ counts(view.report) }}.
-</p>
+{%- set r = view.report -%}
+<div id="summary" class="stack"{% if oob %} hx-swap-oob="true"{% endif %}>
+  <div class="stats">
+    <div class="stat"><div class="label">Status</div><div style="margin-top:.45rem">{{ run_status(r, live) }}</div></div>
+    <div class="stat"><div class="label">Records</div><div class="value">{{ r.records }}</div></div>
+    <div class="stat"><div class="label"><span class="dot c-ingested"></span>Ingested</div><div class="value">{{ r.ingested }}</div></div>
+    <div class="stat"><div class="label"><span class="dot c-skipped"></span>Skipped</div><div class="value">{{ r.skipped + r.same_content }}</div></div>
+    <div class="stat"><div class="label"><span class="dot c-failed"></span>Failed</div><div class="value">{{ r.failed | length }}</div></div>
+    <div class="stat"><div class="label">Chunks written</div><div class="value">{{ r.chunks }}</div></div>
+  </div>
+  <div class="card card-body">
+    {{ outcome_bar(r, view.in_progress) }}
+    <div class="legend">
+      <span><span class="dot c-ingested"></span>{{ r.ingested }} ingested</span>
+      <span><span class="dot c-same"></span>{{ r.same_content }} with the same content</span>
+      <span><span class="dot c-skipped"></span>{{ r.skipped }} skipped</span>
+      <span><span class="dot c-removed"></span>{{ r.removed }} removed</span>
+      <span><span class="dot c-failed"></span>{{ r.failed | length }} failed</span>
+      {% if view.in_progress %}<span><span class="dot c-progress"></span>{{ view.in_progress }} in progress</span>{% endif %}
+    </div>
+  </div>
+</div>
 {%- endmacro %}
 
 {% macro record_row(row, oob=False) -%}
 <div class="record {{ row.outcome }}" id="{{ row.dom_id }}"{% if oob %} hx-swap-oob="true"{% endif %}>
-  <a class="key" href="{{ record_url(row.key) }}">{{ row.key }}</a>
-  <span class="stages">
+  <a class="key" href="{{ record_url(row.key) }}" title="{{ row.key }}">{{ row.key }}</a>
+  <span class="stages stepper">
     {%- for stage in stages %}<span class="stage {{ row.stage_state(stage) }}">{{ stage }}</span>{% endfor -%}
   </span>
   <span class="outcome">{{ row.label }}</span>
 <!-- /record --></div>
+{%- endmacro %}
+
+{% macro page_head(title, subtitle=None) -%}
+<header class="page-head">
+  <div><h1>{{ title }}</h1>{% if subtitle %}<p>{{ subtitle }}</p>{% endif %}</div>
+  {{ caller() if caller is defined else "" }}
+</header>
 {%- endmacro %}

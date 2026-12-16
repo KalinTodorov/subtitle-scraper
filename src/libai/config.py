@@ -104,6 +104,11 @@ class Registry[T]:
         """Forget a type, as a test that registered one for itself does afterwards."""
         self._entries.pop(name, None)
 
+    def config_model(self, name: str) -> type[ComponentConfig] | None:
+        """The config model of type `name`, or None for a type not registered."""
+        entry = self._entries.get(name)
+        return None if entry is None else entry.config_model
+
     def create(self, spec: Mapping[str, Any]) -> T:
         settings = dict(spec)
         name = settings.pop("type", None)
@@ -374,6 +379,15 @@ def build_connector(spec: Mapping[str, Any]) -> Connector:
     chosen in the UI merged into it, say): `Pipeline.run(connectors=[...])`.
     """
     return CONNECTORS.create(spec)
+
+
+def connector_config_model(type_name: str) -> type[ComponentConfig] | None:
+    """The typed config a `sources:` section of `type: type_name` is checked against.
+
+    For a UI that offers a field per setting (`model_fields`); None for an
+    unknown type.
+    """
+    return CONNECTORS.config_model(type_name)
 
 
 def build_pipeline(config: PipelineConfig | Mapping[str, Any] | Path) -> Pipeline:

@@ -8,3 +8,8 @@ __pycache__/
 .import_linter_cache/
 dist/
 .libai/
+
+# Local only, never pushed
+.scratch/
+.qwen/
+libai.yaml

@@ -1,17 +1,42 @@
 {% extends "base.html" %}
+{% from "_macros.html" import page_head %}
 {% block title %}Records · LibAI{% endblock %}
 {% block content %}
-<h1>Records</h1>
-<p>Every Record the StateStore knows. A Record that has never been ingested (one that failed
-on its first run, say) has no state, so it is not here.</p>
+{% call page_head("Records", "Every Record the StateStore knows, newest first. A Record that has never been ingested (one that failed on its first run, say) has no state, so it is not here.") %}
+{% if by_source %}<input type="search" id="record-filter" placeholder="Filter by title or id…" style="width:18rem">{% endif %}
+{% endcall %}
 {% if not by_source %}
-<p>No Record was kept yet.</p>
+<div class="card"><p class="empty">No Record was kept yet.</p></div>
 {% endif %}
-{% for source, keys in by_source.items() %}
-<h2>{{ source }} <small>({{ keys | length }})</small></h2>
-<ul>
-  {% for key in keys %}<li><a class="key" href="{{ record_url(key) }}">{{ key.source_id }}</a></li>
-  {% endfor %}
-</ul>
+{% for source, summaries in by_source.items() %}
+<div class="card records-card" style="margin-bottom:1.2rem">
+  <div class="card-head"><h2>{{ source }}</h2><span class="tag">{{ summaries | length }} Record{{ "s" if summaries | length != 1 }}</span></div>
+  <table>
+    <thead><tr><th>Title</th><th style="width:9rem">Date</th></tr></thead>
+    <tbody>
+    {% for s in summaries %}
+      <tr class="record-line" data-search="{{ ((s.title or '') ~ ' ' ~ s.key.source_id) | lower }}">
+        <td>
+          <a href="{{ record_url(s.key) }}" class="record-title">{{ s.title or s.key.source_id }}</a>
+          {% if s.title %}<div class="key record-id">{{ s.key.source_id }}</div>{% endif %}
+        </td>
+        <td style="white-space:nowrap">
+          {%- if s.day %}{{ s.day }}{% if s.fetched %} <span class="record-id" title="The Record names no date of its own: this is when it was last fetched">fetched</span>{% endif %}
+          {%- else %}<span class="record-id">—</span>{% endif -%}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
 {% endfor %}
+<script>
+  const filter = document.getElementById("record-filter");
+  filter?.addEventListener("input", () => {
+    const words = filter.value.toLowerCase().split(/\s+/).filter(Boolean);
+    for (const line of document.querySelectorAll(".record-line")) {
+      line.hidden = !words.every(word => line.dataset.search.includes(word));
+    }
+  });
+</script>
 {% endblock %}

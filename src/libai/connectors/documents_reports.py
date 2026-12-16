@@ -11,7 +11,7 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping, Sequence
 from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -59,6 +59,14 @@ FIELDS = (
     "url",
     "guid",
 )
+
+
+#: The settings `choices()` lists values for, and the search facet each comes from:
+#: the same `_exact` fields `_query` filters on.
+CHOOSABLE = {"country": "count_exact", "language": "lang_exact", "document_type": "docty_exact"}
+
+#: Values per facet (`facet.limit`); the API's default is 100, fewer than its countries.
+FACET_LIMIT = 1000
 
 
 class DocumentsReportsConnectorConfig(PacedHttpConfig):
@@ -159,6 +167,23 @@ class DocumentsReportsConnector(BaseComponent[DocumentsReportsConnectorConfig]):
             offset += rows
             if not entries or offset >= total:
                 return
+
+    async def choices(self) -> Mapping[str, Sequence[str]]:
+        """Every country, language and document type the catalog files Documents under.
+
+        One request: the search's facets, with no Documents. Each list is the
+        catalog's own spelling, the most Documents first, so a filter chosen
+        from it matches.
+        """
+        params: dict[str, str | int] = {
+            "format": "json",
+            "rows": 0,
+            "fct": ",".join(CHOOSABLE.values()),
+            "facet.limit": FACET_LIMIT,
+        }
+        response = await self._http.get(self.config.base_url, params=params)
+        facets = _facets(response)
+        return {setting: facets.get(facet, []) for setting, facet in CHOOSABLE.items()}
 
     async def load(self, record: Record) -> bytes:
         """Download the Document's PDF. The catalog links to http, which redirects to https."""
@@ -328,6 +353,18 @@ def _int_or_none(value: object) -> int | None:
         return int(str(value))
     except ValueError:
         return None
+
+
+def _facets(response: httpx.Response) -> dict[str, list[str]]:
+    """Each facet's value names, in the order the answer gives them (most Documents first)."""
+    try:
+        facets = response.json()["documents"]["facets"]
+        return {
+            facet: [str(v["name"]) for v in values.values() if v.get("name")]
+            for facet, values in facets.items()
+        }
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise ConnectorError(f"Unexpected facets answer: {exc!r}") from exc
 
 
 def _search_page(response: httpx.Response) -> tuple[int, list[dict[str, Any]]]:

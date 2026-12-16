@@ -1,24 +1,87 @@
 {% extends "base.html" %}
-{% from "_macros.html" import run_status, counts, scope, retry_button %}
-{% block title %}Run history · LibAI{% endblock %}
-{% block content %}
-<h1>Ingestion Runs</h1>
-{% if error %}<p class="problem">{{ error }}</p>{% endif %}
-<form method="post" action="/runs" class="start">
-  {% for name, narrowable in sources %}
-  <fieldset>
-    <label><input type="checkbox" name="source" value="{{ name }}" checked> {{ name }}</label>
-    {% if narrowable %}
-    <textarea name="settings.{{ name }}" rows="3" cols="40"
-      placeholder="Narrow this run: settings to change, e.g.&#10;country: Kenya&#10;start_date: 2020-01-01&#10;max_records: 50"></textarea>
+{% from "_macros.html" import run_status, counts, scope, retry_button, outcome_bar, page_head %}
+{% block title %}Runs · LibAI{% endblock %}
+{% macro narrowing_input(field) -%}
+<label class="field">{{ field.label }}
+  {% if field.input == "select" %}
+  <select name="{{ field.form_name }}">
+    <option value="">As configured</option>
+    {% if field.common %}
+    <optgroup label="Most common">
+      {% for value in field.common %}<option>{{ value }}</option>{% endfor %}
+    </optgroup>
+    <optgroup label="All, A to Z">
     {% endif %}
-  </fieldset>
-  {% endfor %}
-  <p class="hint">A narrowed Source removes none of its Records this run: those its fetch does not yield wait for the next full run.</p>
-  <button{% if live_ids %} disabled{% endif %}>Start an Ingestion Run</button>
+      {% for value in field.alphabetical %}<option>{{ value }}</option>{% endfor %}
+    {% if field.common %}</optgroup>{% endif %}
+  </select>
+  {% else %}
+  <input type="{{ field.input }}" name="{{ field.form_name }}" placeholder="{{ field.placeholder }}"
+         {%- if field.input == "number" %} step="any"{% endif %}>
+  {% endif %}
+</label>
+{%- endmacro %}
+{% block content %}
+{% call page_head("Ingestion Runs", "Fetch, extract, chunk, embed and index your Sources. Unchanged Records are skipped.") %}{% endcall %}
+{% if error %}<p class="problem">{{ error }}</p>{% endif %}
+
+<form method="post" action="/runs" class="start card">
+  {#- The form's default button, which Enter in a field presses: the run of every Source ticked, not one card's. #}
+  <button tabindex="-1" aria-hidden="true" style="position:absolute;left:-9999px"{% if live_ids %} disabled{% endif %}></button>
+  <div class="card-head">
+    <h2>Start a run</h2>
+    {% if live_ids %}
+    <span class="hint" style="margin:0">A run is in progress:
+      {% for id in live_ids %}<a href="/runs/{{ id }}">follow it</a>{% endfor %}</span>
+    {% endif %}
+  </div>
+  <div class="card-body">
+    <div class="sources">
+      {% for source in sources %}
+      <div class="source">
+        <div class="source-head">
+          <input type="checkbox" name="source" value="{{ source.name }}" id="pick-{{ loop.index }}" checked>
+          <label class="name" for="pick-{{ loop.index }}">{{ source.name }}</label>
+          {% if source.type %}<span class="tag">{{ source.type }}</span>{% endif %}
+          <button class="small" name="only" value="{{ source.name }}"{% if live_ids %} disabled{% endif %}
+                  title="Run this Source alone, with the settings below">▶ Run</button>
+        </div>
+        {% if source.narrowable %}
+        {% set primary = source.fields | selectattr("primary") | list %}
+        {% set more = source.fields | rejectattr("primary") | list %}
+        {% if primary %}
+        <div class="fields">
+          {% for field in primary %}{{ narrowing_input(field) }}{% endfor %}
+        </div>
+        {% endif %}
+        <details>
+          <summary>More options</summary>
+          {% if more %}
+          <div class="fields">
+            {% for field in more %}{{ narrowing_input(field) }}{% endfor %}
+          </div>
+          {% endif %}
+          <label class="field" style="margin-top:.8rem">Other settings (YAML)
+            <textarea name="settings.{{ source.name }}" rows="3"
+              placeholder="Any other setting of its section, e.g.&#10;min_interval: 2"></textarea>
+          </label>
+        </details>
+        {% endif %}
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+  <div class="card-foot">
+    <p class="hint" style="margin:0;max-width:44rem">Blank fields keep the configured value. A narrowed Source
+      removes none of its Records this run: those its fetch does not yield wait for the next full run.</p>
+    <button class="primary"{% if live_ids %} disabled{% endif %}>▶ Start an Ingestion Run</button>
+  </div>
 </form>
+
+<h2>History <small>{{ reports | length }} run{{ "s" if reports | length != 1 }}</small></h2>
+<div class="card">
 {% if not reports %}
-<p>No Ingestion Run was kept yet.</p>
+  <p class="empty">No Ingestion Run was kept yet. Start one above.</p>
 {% else %}
 <table>
   <thead><tr><th>Run</th><th>Started</th><th>Status</th><th>Records</th></tr></thead>
@@ -26,17 +89,22 @@
   {% for report in reports %}
     <tr>
       <td><a href="/runs/{{ report.run_id }}"><code>{{ report.run_id }}</code></a>
-        {% if report.retry_of %}<br>retry of <a href="/runs/{{ report.retry_of }}"><code>{{ report.retry_of }}</code></a>{% endif %}</td>
-      <td>{{ report.started_at.strftime("%Y-%m-%d %H:%M:%S") if report.started_at else "" }}</td>
+        {% if report.retry_of %}<div class="counts">↻ retry of <a href="/runs/{{ report.retry_of }}"><code>{{ report.retry_of }}</code></a></div>{% endif %}</td>
+      <td style="white-space:nowrap">{{ report.started_at.strftime("%Y-%m-%d %H:%M:%S") if report.started_at else "" }}</td>
       <td>{{ run_status(report, report.run_id in live_ids) }}</td>
-      <td>{{ scope(report) }} {{ counts(report) }}
+      <td>
+        {{ outcome_bar(report, thin=True) }}
+        <div class="counts">{{ scope(report) }} {{ counts(report) }}</div>
         {% if report.failed %}
-        <ul class="failures">
-          {% for failure in report.failed %}
-          <li><span class="key">{{ failure.key }}</span> at {{ failure.stage }}{% if failure.removing %} while removing it{% endif %}: {{ failure.reason }}</li>
-          {% endfor %}
-        </ul>
-        {% if report.run_id not in live_ids %}{{ retry_button(report) }}{% endif %}
+        <details style="margin-top:.4rem">
+          <summary>{{ report.failed | length }} Failed Record{{ "s" if report.failed | length != 1 }}</summary>
+          <ul class="failures">
+            {% for failure in report.failed %}
+            <li><span class="key">{{ failure.key }}</span> at {{ failure.stage }}{% if failure.removing %} while removing it{% endif %}: {{ failure.reason }}</li>
+            {% endfor %}
+          </ul>
+        </details>
+        {% if report.run_id not in live_ids %}<div style="margin-top:.5rem">{{ retry_button(report, small=True) }}</div>{% endif %}
         {% endif %}
       </td>
     </tr>
@@ -44,4 +112,5 @@
   </tbody>
 </table>
 {% endif %}
+</div>
 {% endblock %}

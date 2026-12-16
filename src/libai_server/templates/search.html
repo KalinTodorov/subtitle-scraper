@@ -1,61 +1,67 @@
 {% extends "base.html" %}
+{% from "_macros.html" import page_head %}
 {% block title %}Search · LibAI{% endblock %}
 {% block content %}
-<h1>Search</h1>
-<form method="get" action="/search">
-  <p>
-    <input type="search" name="q" value="{{ q }}" size="50" autofocus
-           placeholder="travel time to the health post">
-    <button>Search</button>
-  </p>
-  <p>
-    <label>Country <input name="country" value="{{ country }}" placeholder="Kenya"></label>
-    <label>Language <input name="language" value="{{ language }}" placeholder="English"></label>
-    <label>Document type <input name="document_type" value="{{ document_type }}" placeholder="Report"></label>
-    <label>Mode
-      <select name="mode">
-        {% for option in modes %}
-        <option value="{{ option.value }}"{% if option == choice.mode %} selected{% endif %}>{{ option.value }}</option>
-        {% endfor %}
-      </select>
-    </label>
-    <label{% if not can_expand %} title="No graph Sink is configured"{% endif %}>
-      <input type="checkbox" name="expand" value="true"{% if choice.expand %} checked{% endif %}{% if not can_expand %} disabled{% endif %}>
-      Expand through the graph
-    </label>
-    <label{% if not can_rerank %} title="No Reranker is configured under retrieval"{% endif %}>
-      <input type="checkbox" name="rerank" value="true"{% if choice.rerank %} checked{% endif %}{% if not can_rerank %} disabled{% endif %}>
-      Rerank
-    </label>
-    <label>Results <input type="number" name="k" value="{{ k }}" min="1"></label>
-  </p>
-  <p class="hint">A filter allows several values separated by commas; blank allows everything.
-  Expand adds the best Chunk of each Record the graph relates to the ones found (same
-  Report, Project, Topic or Indicator){% if not can_expand %}; it needs a <code>neo4j</code>
-  Sink{% endif %}. Rerank lets the Reranker re-score the candidates{% if not can_rerank %}
-  (none is configured under <code>retrieval</code>){% endif %}.</p>
+{% call page_head("Search", "Find the Chunks that best answer a query, by meaning, by keyword or both.") %}{% endcall %}
+<form method="get" action="/search" class="card">
+  <div class="card-body stack">
+    <div class="searchbar">
+      <input type="search" name="q" value="{{ q }}" autofocus placeholder="travel time to the health post">
+      <button class="primary">Search</button>
+    </div>
+    <div class="fields">
+      <label class="field">Country <input name="country" value="{{ country }}" placeholder="Kenya"></label>
+      <label class="field">Language <input name="language" value="{{ language }}" placeholder="English"></label>
+      <label class="field">Document type <input name="document_type" value="{{ document_type }}" placeholder="Report"></label>
+      <label class="field">Mode
+        <select name="mode">
+          {% for option in modes %}
+          <option value="{{ option.value }}"{% if option == choice.mode %} selected{% endif %}>{{ option.value }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="field">Results <input type="number" name="k" value="{{ k }}" min="1"></label>
+    </div>
+    <div style="display:flex;gap:1.4rem;flex-wrap:wrap">
+      <label class="check"{% if not can_expand %} title="No graph Sink is configured"{% endif %}>
+        <input type="checkbox" name="expand" value="true"{% if choice.expand %} checked{% endif %}{% if not can_expand %} disabled{% endif %}>
+        Expand through the graph
+      </label>
+      <label class="check"{% if not can_rerank %} title="No Reranker is configured under retrieval"{% endif %}>
+        <input type="checkbox" name="rerank" value="true"{% if choice.rerank %} checked{% endif %}{% if not can_rerank %} disabled{% endif %}>
+        Rerank
+      </label>
+    </div>
+    <p class="hint">A filter allows several values separated by commas; blank allows everything.
+    Expand adds the best Chunk of each Record the graph relates to the ones found (same
+    Report, Project, Topic or Indicator){% if not can_expand %}; it needs a <code>neo4j</code>
+    Sink{% endif %}. Rerank lets the Reranker re-score the candidates{% if not can_rerank %}
+    (none is configured under <code>retrieval</code>){% endif %}.</p>
+  </div>
 </form>
 {% if error %}
-<p class="failures">{{ error }}</p>
+<p class="problem">{{ error }}</p>
 {% elif q.strip() %}
 {% if not hits %}
-<p>No results{% if country or language or document_type %} for these filters{% endif %}.</p>
+<div class="card" style="margin-top:1.2rem"><p class="empty">No results{% if country or language or document_type %} for these filters{% endif %}.</p></div>
 {% else %}
-<p>{{ hits | length }} result{{ "s" if hits | length != 1 }} for <strong>{{ q }}</strong>
-  by {{ choice.label }}. Scores are the {{ choice.score_meaning }}:</p>
-<ol class="hits">
+<h2>{{ hits | length }} result{{ "s" if hits | length != 1 }} for <strong>{{ q }}</strong>
+  <small>by {{ choice.label }}. Scores are the {{ choice.score_meaning }}</small></h2>
+<ol class="hits card">
   {% for hit in hits %}
   <li class="hit">
-    <span class="score">{{ "%.3f" | format(hit.score) }}</span>
-    <a href="{{ record_url(hit.chunk.key) }}"><span class="key">{{ hit.chunk.key }}</span></a>
-    <span class="position">{{ hit.chunk.position }}</span>
-    <span class="found-by">{{ choice.found_by(hit) }}</span>
-    {% set related = choice.related(hit) %}
-    {% if related %}<span class="related">{{ related }}</span>{% endif %}
-    {% set fields = hit.chunk.filters %}
-    {% if fields.country or fields.language or fields.document_type or fields.date %}
-    <span class="filters">{{ [fields.country, fields.language, fields.document_type, fields.date] | select | join(" · ") }}</span>
-    {% endif %}
+    <div class="hit-meta">
+      <span class="score">{{ "%.3f" | format(hit.score) }}</span>
+      <a href="{{ record_url(hit.chunk.key) }}"><span class="key">{{ hit.chunk.key }}</span></a>
+      <span class="position">{{ hit.chunk.position }}</span>
+      <span class="found-by">{{ choice.found_by(hit) }}</span>
+      {% set related = choice.related(hit) %}
+      {% if related %}<span class="related">{{ related }}</span>{% endif %}
+      {% set fields = hit.chunk.filters %}
+      {% if fields.country or fields.language or fields.document_type or fields.date %}
+      <span class="filters">{{ [fields.country, fields.language, fields.document_type, fields.date] | select | join(" · ") }}</span>
+      {% endif %}
+    </div>
     <p class="text">{{ hit.chunk.text }}</p>
   </li>
   {% endfor %}

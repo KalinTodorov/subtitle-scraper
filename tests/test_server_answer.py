@@ -19,16 +19,18 @@ class Scripted:
     def __init__(self, reply: str) -> None:
         self.reply = reply
         self.prompts: list[str] = []
+        self.models: list[str | None] = []
 
-    async def complete(self, system: str, prompt: str) -> str:
+    async def complete(self, system: str, prompt: str, model: str | None = None) -> str:
         self.prompts.append(prompt)
+        self.models.append(model)
         return self.reply
 
 
 class Failing:
     """A provider whose every request fails, as a rate-limited one does."""
 
-    async def complete(self, system: str, prompt: str) -> str:
+    async def complete(self, system: str, prompt: str, model: str | None = None) -> str:
         raise AnswerError("OpenRouter is rate-limiting requests (429): try again later")
 
 
@@ -124,3 +126,41 @@ async def test_an_empty_question_shows_the_form_without_asking() -> None:
         page = (await client.get("/answer", params={"q": "  "})).text
 
     assert "<form" in page and provider.prompts == []
+
+
+MODELS = ("openrouter/free", "deepseek/deepseek-v4-flash")
+
+
+async def test_the_page_offers_the_models_and_starts_on_the_first() -> None:
+    provider = Scripted("Roads help [1].")
+    pipeline = make_pipeline()
+    async with browser(pipeline, answerer=Answerer(provider, MODELS)) as client:
+        await pipeline.run()
+        page = (await client.get("/answer", params={"q": "rural roads"})).text
+
+    assert '<option value="openrouter/free" selected>openrouter/free (free)</option>' in page
+    assert '<option value="deepseek/deepseek-v4-flash">deepseek/deepseek-v4-flash</option>' in page
+    assert provider.models == ["openrouter/free"]
+
+
+async def test_the_question_is_answered_by_the_model_picked() -> None:
+    provider = Scripted("Roads help [1].")
+    pipeline = make_pipeline()
+    async with browser(pipeline, answerer=Answerer(provider, MODELS)) as client:
+        await pipeline.run()
+        params = {"q": "rural roads", "model": "deepseek/deepseek-v4-flash"}
+        page = (await client.get("/answer", params=params)).text
+
+    assert provider.models == ["deepseek/deepseek-v4-flash"]
+    assert '<option value="deepseek/deepseek-v4-flash" selected>' in page
+
+
+async def test_a_model_not_offered_is_refused_without_asking() -> None:
+    provider = Scripted("unused")
+    pipeline = make_pipeline()
+    async with browser(pipeline, answerer=Answerer(provider, MODELS)) as client:
+        await pipeline.run()
+        params = {"q": "rural roads", "model": "openai/gpt-5-pro"}
+        page = (await client.get("/answer", params=params)).text
+
+    assert provider.prompts == [] and "not offered" in page

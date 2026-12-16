@@ -98,11 +98,16 @@ sinks:
 #     batch_size: 32
 # How libai-server answers questions from retrieved Chunks (the library ignores this).
 # The key comes only from OPENROUTER_API_KEY in the environment or .env, never from here.
-# Leave the section out for the default free model; free model ids end in `:free`
-# (https://openrouter.ai/models?pricing=free), and `openrouter/free` picks one for you.
+# The Answer page offers the `models` listed, starting on `model`. Leave the section out
+# for these defaults: `openrouter/free` picks whichever free model has room (one named
+# `:free` model is often rate-limited or withdrawn; https://openrouter.ai/models?pricing=free),
+# and DeepSeek is paid per request, so it needs credits on the OpenRouter account.
 # answerer:
 #   type: openrouter
-#   model: meta-llama/llama-3.3-70b-instruct:free
+#   model: openrouter/free
+#   models:
+#     - openrouter/free
+#     - deepseek/deepseek-v4-flash
 state:
   type: sqlite                # remembers what was ingested, so unchanged files are skipped
   path: .libai/state.db

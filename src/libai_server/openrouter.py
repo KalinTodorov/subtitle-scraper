@@ -1,9 +1,12 @@
 """OpenRouter: the default Provider of answers, through its chat completions API.
 
-A free model (its id ends in `:free`) is the default; set `model:` under
-`answerer:` in libai.yaml to pick another. Free models allow a limited number of
-requests a day, so a rate-limited request is expected: it is an AnswerError the
-answer page shows, and it is not retried.
+`openrouter/free` is the default: OpenRouter routes it to whichever free model
+has room, where one named `:free` model is often busy or withdrawn. `models:`
+under `answerer:` in libai.yaml lists the models the answer page offers (DeepSeek
+beside the free router by default; it needs credits on the account), and
+`model:` the one it starts on. Free models allow a limited number of requests a
+day, so a rate-limited request is expected: it is an AnswerError the answer page
+shows, and it is not retried.
 
 The API key comes only from the environment (OPENROUTER_API_KEY, or a `.env`
 file), never from YAML: the config has no field for it. It is kept as a
@@ -14,15 +17,26 @@ header, so none is chained to the AnswerError raised in its place.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
 import httpx
-from pydantic import BaseModel, ConfigDict, PositiveFloat, SecretStr, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    PositiveFloat,
+    SecretStr,
+    field_validator,
+    model_validator,
+)
 
 from libai_server.answering import AnswerError
 
-#: A free model: answering costs nothing within the account's daily free requests.
-DEFAULT_MODEL = "meta-llama/llama-3.3-70b-instruct:free"
+#: OpenRouter's router to a free model: answering costs nothing within the
+#: account's daily free requests.
+DEFAULT_MODEL = "openrouter/free"
+
+#: The models the answer page offers when libai.yaml names none: free, and DeepSeek.
+DEFAULT_MODELS = (DEFAULT_MODEL, "deepseek/deepseek-v4-flash")
 
 #: The environment variable the key is read from.
 KEY_VARIABLE = "OPENROUTER_API_KEY"
@@ -37,7 +51,10 @@ class OpenRouterConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     type: Literal["openrouter"] = "openrouter"
+    #: The model the answer page starts on.
     model: str = DEFAULT_MODEL
+    #: The models the answer page offers; `model` is always among them.
+    models: tuple[str, ...] = DEFAULT_MODELS
     base_url: str = "https://openrouter.ai/api/v1"
     #: Seconds one request may take. Free models can be slow to start.
     timeout: PositiveFloat = 60.0
@@ -52,6 +69,17 @@ class OpenRouterConfig(BaseModel):
         if url.scheme not in ("http", "https") or not url.host:
             raise ValueError("must be an http(s) URL")
         return base_url
+
+    @model_validator(mode="after")
+    def _offers_its_model(self) -> Self:
+        if self.model not in self.models:
+            object.__setattr__(self, "models", (self.model, *self.models))
+        return self
+
+
+def is_free(model: str) -> bool:
+    """Whether OpenRouter answers with `model` at no cost."""
+    return model.endswith(":free") or model == DEFAULT_MODEL
 
 
 class OpenRouterProvider:
@@ -71,9 +99,9 @@ class OpenRouterProvider:
     def __repr__(self) -> str:
         return f"OpenRouterProvider(model={self.config.model!r})"
 
-    async def complete(self, system: str, prompt: str) -> str:
+    async def complete(self, system: str, prompt: str, model: str | None = None) -> str:
         body = {
-            "model": self.config.model,
+            "model": model or self.config.model,
             "messages": [
                 {"role": "system", "content": system},
                 {"role": "user", "content": prompt},

@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 
 from test_pipeline_events import folder_with_a_corrupt_file
 from test_pipeline_skip import Run, files
 from test_server import browser
 
-from libai import Chunk, Content, Position, RecordKey, Section
-from libai_server.inspector import Cut, cut
+from libai import Chunk, Content, Position, RecordKey, RecordState, Section
+from libai.core import Provenance, Record, RecordStatus
+from libai_server.inspector import Cut, RecordSummary, cut
 
 
 def test_chunk_boundaries_are_cut_into_the_sections_they_fall_in() -> None:
@@ -56,6 +58,37 @@ async def test_the_record_list_links_every_record_the_state_store_knows(tmp_path
     assert 'href="/records/files/rice.txt"' in page
     assert 'href="/records/files/roads.txt"' in page
     assert "corrupt.txt" not in page, "a Record that never got in has no state to inspect"
+    assert "fetched" in page, "a file names no date of its own: the day it was fetched"
+
+
+def kept(metadata: dict[str, object]) -> RecordState:
+    key = RecordKey(source="catalog", source_id="42")
+    record = Record(
+        key=key,
+        content_ref="https://example.org/42.pdf",
+        mime_type="application/pdf",
+        metadata=metadata,
+        provenance=Provenance(fetched_at=datetime(2026, 12, 1, tzinfo=UTC), fetched_by="test"),
+    )
+    return RecordState(
+        key=key, fingerprint=None, content_hash="h", status=RecordStatus.DONE, record=record
+    )
+
+
+def test_a_records_summary_has_its_title_and_own_date() -> None:
+    summary = RecordSummary.of(kept({"title": "Kenya Roads Report", "date": "2021-03-04"}))
+
+    assert (summary.title, summary.day, summary.fetched) == (
+        "Kenya Roads Report",
+        "2021-03-04",
+        False,
+    )
+
+
+def test_a_record_without_a_date_is_dated_by_its_fetch() -> None:
+    summary = RecordSummary.of(kept({"name": "GDP growth"}))
+
+    assert (summary.title, summary.day, summary.fetched) == ("GDP growth", "2026-12-01", True)
 
 
 async def test_a_record_page_shows_metadata_content_cuts_and_sinks(tmp_path: Path) -> None:

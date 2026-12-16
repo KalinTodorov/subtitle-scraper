@@ -14,7 +14,7 @@ through a default Retriever. Either way the search logic lives in the Retriever.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Mapping, Sequence
 from contextlib import (
     AsyncExitStack,
     aclosing,
@@ -27,6 +27,7 @@ from typing import Self
 from uuid import uuid4
 
 from libai.core import (
+    Choosable,
     Chunk,
     Chunker,
     ChunksIndexed,
@@ -467,6 +468,29 @@ class Pipeline:
         async with self._opened():
             keys = [key for c in self.connectors for key in await self.state.keys(c.source)]
         return sorted(keys, key=lambda key: (key.source, key.source_id))
+
+    async def setting_choices(self, source: str) -> Mapping[str, Sequence[str]]:
+        """The values each setting of Source `source` may take, as its Connector spells them.
+
+        Empty for a Connector that cannot say (not `Choosable`) and for a Source
+        not configured. Asking may cost a request to the Source; a failure raises.
+        """
+        connector = next((c for c in self.connectors if c.source == source), None)
+        if not isinstance(connector, Choosable):
+            return {}
+        async with self._opened():
+            return await connector.choices()
+
+    async def record_states(self) -> Sequence[RecordState]:
+        """What the StateStore keeps of every Record `record_keys()` lists, in that order.
+
+        Each holds the Record as last fetched, metadata and all (title, date),
+        when the StateStore kept it; nothing is asked of any Source.
+        """
+        async with self._opened():
+            keys = [key for c in self.connectors for key in await self.state.keys(c.source)]
+            states = [state for key in keys if (state := await self.state.get(key)) is not None]
+        return sorted(states, key=lambda state: (state.key.source, state.key.source_id))
 
     async def inspect(self, key: RecordKey) -> RecordInspection | None:
         """The Record `key` as the Pipeline sees it now; None if the StateStore does not know it.

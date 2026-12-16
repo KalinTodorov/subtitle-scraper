@@ -48,6 +48,7 @@ from libai.core.models import (
     SinkHolding,
 )
 from libai.core.protocols import (
+    Choosable,
     Chunker,
     Connector,
     Embedder,
@@ -70,6 +71,7 @@ __all__ = [
     "EVENT_ADAPTER",
     "SECTION_JOINER",
     "BaseComponent",
+    "Choosable",
     "Chunk",
     "Chunker",
     "ChunkingError",

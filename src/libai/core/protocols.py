@@ -11,7 +11,7 @@ them before a run and exits them afterwards. BaseComponent provides that.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Sequence, Set
+from collections.abc import AsyncIterator, Mapping, Sequence, Set
 from typing import Protocol, runtime_checkable
 
 from libai.core.events import PipelineEvent
@@ -44,6 +44,20 @@ class Connector(Protocol):
 
     async def load(self, record: Record) -> bytes:
         """Fetch the payload a Record's `content_ref` points to."""
+        ...
+
+
+@runtime_checkable
+class Choosable(Protocol):
+    """A Connector that can say which values some of its settings take.
+
+    For a UI that offers a list to choose from rather than a box to type in:
+    the values are spelled as the Source spells them, so a filter set from
+    them matches. Asking may cost a request to the Source.
+    """
+
+    async def choices(self) -> Mapping[str, Sequence[str]]:
+        """The values each setting may take, by setting name, the most common first."""
         ...
 
 

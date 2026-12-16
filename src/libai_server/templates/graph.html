@@ -1,14 +1,19 @@
 {% extends "base.html" %}
 {% block title %}Graph of {{ key }} · LibAI{% endblock %}
 {% block content %}
-<h1>Graph of <a class="key" href="{{ record_url(key) }}">{{ key }}</a></h1>
+<header class="page-head">
+  <div>
+    <div class="hint" style="margin:0 0 .3rem"><a href="/records">Records</a> / graph</div>
+    <h1>Graph of <a class="key" style="font-size:18px" href="{{ record_url(key) }}">{{ key }}</a></h1>
+  </div>
+</header>
 {% if error %}
 <p class="problem">{{ error }}</p>
 {% else %}
 <p class="hint">What the graph links this Record to. For a Document: its Countries, Projects
 and Report, the Indicators it mentions, and the other Documents of its Report. Click a Record
 to inspect it.</p>
-<div id="graph"></div>
+<div id="graph" class="card" style="margin-top:1rem"></div>
 <script type="application/json" id="elements">{{ elements | tojson }}</script>
 <script src="https://unpkg.com/cytoscape@3.30.4/dist/cytoscape.min.js"></script>
 <script>
@@ -19,7 +24,7 @@ to inspect it.</p>
     elements: JSON.parse(document.getElementById("elements").textContent),
     style: [
       {selector: "node", style: {
-        "label": "data(label)", "font-size": 11, "text-wrap": "ellipsis", "text-max-width": 160,
+        "label": "data(label)", "font-size": 11, "color": getComputedStyle(document.body).color, "text-wrap": "ellipsis", "text-max-width": 160,
         "background-color": el => colours[el.data("kind")] || "#57606a"}},
       {selector: "node[?focus]", style: {"width": 44, "height": 44, "font-weight": "bold"}},
       {selector: "node[href]", style: {"shape": "round-rectangle"}},
@@ -36,7 +41,7 @@ to inspect it.</p>
 </script>
 
 <h2>Nodes</h2>
-<table>
+<div class="card"><table>
   <thead><tr><th>Kind</th><th>Node</th></tr></thead>
   <tbody>
   {% for node in neighbourhood.nodes %}
@@ -44,6 +49,6 @@ to inspect it.</p>
       <td>{% if node.key %}<a href="{{ record_url(node.key) }}">{{ node.label }}</a> <code>{{ node.key }}</code>{% else %}<code>{{ node.name }}</code>{% endif %}</td></tr>
   {% endfor %}
   </tbody>
-</table>
+</table></div>
 {% endif %}
 {% endblock %}

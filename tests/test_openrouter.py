@@ -12,7 +12,12 @@ import pytest
 from pydantic import SecretStr
 
 from libai_server.answering import AnswerError
-from libai_server.openrouter import DEFAULT_MODEL, OpenRouterConfig, OpenRouterProvider
+from libai_server.openrouter import (
+    DEFAULT_MODEL,
+    OpenRouterConfig,
+    OpenRouterProvider,
+    is_free,
+)
 
 KEY = "sk-or-v1-very-secret"
 
@@ -40,7 +45,7 @@ async def test_the_default_model_is_a_free_one() -> None:
 
     (request,) = sent
     body = json.loads(request.content)
-    assert DEFAULT_MODEL.endswith(":free")
+    assert is_free(DEFAULT_MODEL)
     assert body["model"] == DEFAULT_MODEL
     assert body["messages"] == [
         {"role": "system", "content": "Be brief."},
@@ -59,6 +64,23 @@ async def test_the_model_is_configurable() -> None:
 
     await provider(handler, model="qwen/qwen3-8b:free").complete("s", "p")
     assert models == ["qwen/qwen3-8b:free"]
+
+
+async def test_a_request_may_name_its_own_model() -> None:
+    models: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        models.append(json.loads(request.content)["model"])
+        return reply("ok")
+
+    await provider(handler).complete("s", "p", "deepseek/deepseek-v4-flash")
+    assert models == ["deepseek/deepseek-v4-flash"]
+
+
+def test_the_configured_model_is_always_offered() -> None:
+    assert DEFAULT_MODEL in OpenRouterConfig().models
+    config = OpenRouterConfig(model="qwen/qwen3-8b:free", models=("deepseek/deepseek-v4-flash",))
+    assert config.models == ("qwen/qwen3-8b:free", "deepseek/deepseek-v4-flash")
 
 
 async def test_a_rate_limited_request_is_an_answer_error() -> None:

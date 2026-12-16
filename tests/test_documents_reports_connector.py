@@ -10,7 +10,8 @@ from http to https on another host, then the file.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -585,3 +586,50 @@ async def test_skips_an_entry_the_document_schema_refuses(caplog: pytest.LogCapt
 
     assert [r.key.source_id for r in records] == ["1", "3"]
     assert "Skipping Document 2" in caplog.text
+
+
+async def test_choices_are_the_catalogs_facets_spelled_as_it_spells_them() -> None:
+    asked: list[httpx.Request] = []
+    facets = {
+        "count_exact": {"0": {"count": 9, "name": "Kenya"}, "1": {"count": 3, "name": "Viet Nam"}},
+        "lang_exact": {"0": {"count": 12, "name": "English"}},
+        "docty_exact": {"0": {"count": 5, "name": "Working Paper"}},
+    }
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        asked.append(request)
+        return httpx.Response(200, json={"total": 12, "documents": {"facets": facets}})
+
+    connector = DocumentsReportsConnector(
+        DocumentsReportsConnectorConfig(), transport=httpx.MockTransport(handle)
+    )
+    async with connector_opened(connector):
+        choices = await connector.choices()
+
+    assert choices == {
+        "country": ["Kenya", "Viet Nam"],
+        "language": ["English"],
+        "document_type": ["Working Paper"],
+    }
+    [request] = asked
+    assert request.url.params["rows"] == "0", "facets only, no Documents"
+    assert request.url.params["fct"] == "count_exact,lang_exact,docty_exact"
+
+
+async def test_an_answer_without_facets_is_a_connector_error() -> None:
+    connector = DocumentsReportsConnector(
+        DocumentsReportsConnectorConfig(),
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, text="<html>blocked</html>")),
+    )
+    async with connector_opened(connector):
+        with pytest.raises(ConnectorError, match="facets"):
+            await connector.choices()
+
+
+@asynccontextmanager
+async def connector_opened(connector: DocumentsReportsConnector) -> AsyncIterator[None]:
+    await connector.open()
+    try:
+        yield
+    finally:
+        await connector.close()

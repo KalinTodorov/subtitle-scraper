@@ -163,3 +163,12 @@ def test_build_connector_makes_one_source_from_its_section(tmp_path: Path) -> No
     assert isinstance(connector, FileConnector) and connector.source == "docs"
     with pytest.raises(ConfigError, match="country"):
         build_connector({"type": "files", "path": str(tmp_path), "country": "Kenya"})
+
+
+def test_a_source_types_config_model_names_its_settings() -> None:
+    from libai import connector_config_model
+
+    model = connector_config_model("files")
+
+    assert model is not None and {"path", "pattern"} <= set(model.model_fields)
+    assert connector_config_model("no-such-type") is None

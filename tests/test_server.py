@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -12,7 +12,8 @@ from test_pipeline_events import folder_with_a_corrupt_file
 from test_pipeline_skip import CountingExtractor, Run, files, folder_with_two_files
 
 from libai import Pipeline, PipelineConfig
-from libai.core import Content, Record
+from libai.connectors.files import FileConnector, FileConnectorConfig
+from libai.core import ConnectorError, Content, Record
 from libai_server import Answerer, create_app
 
 
@@ -169,9 +170,10 @@ async def test_a_narrowed_run_started_in_the_ui_streams_live_and_removes_nothing
     async with browser(run.pipeline, config=config_of(folder)) as client:
         form = (await client.get("/")).text
         assert 'name="source" value="files"' in form, "each configured Source can be chosen"
-        started = await client.post(
-            "/runs", data={"source": "files", "settings.files": "pattern: rice.txt"}
-        )
+        assert 'name="set.files.pattern"' in form, "a field for each setting it declares"
+        assert 'name="set.files.name"' not in form, "none for one it cannot change"
+        narrowed = {"source": "files", "set.files.pattern": "rice.txt"}
+        started = await client.post("/runs", data=narrowed)
         assert started.status_code == 303
         await gated.waiting.wait()
         page = (await client.get(started.headers["location"])).text
@@ -197,6 +199,44 @@ async def test_settings_a_source_cannot_take_are_shown_on_the_page(tmp_path: Pat
     assert renamed.status_code == 400 and "name" in renamed.text
     assert nothing.status_code == 400 and "Source" in nothing.text
     assert await run.pipeline.runs() == [], "none of them started a run"
+
+
+async def test_settings_typed_in_yaml_narrow_a_run_as_fields_do(tmp_path: Path) -> None:
+    folder, state = folder_with_a_corrupt_file(tmp_path), tmp_path / "state.db"
+    run = Run(files(folder), state)
+
+    async with browser(run.pipeline, config=config_of(folder)) as client:
+        started = await client.post(
+            "/runs", data={"source": "files", "settings.files": "pattern: rice.txt"}
+        )
+        page = (await client.get(await finish(client, started))).text
+
+    assert "rice.txt" in page and "roads.txt" not in page
+
+
+async def test_a_setting_given_both_in_a_field_and_in_yaml_is_refused(tmp_path: Path) -> None:
+    folder = folder_with_a_corrupt_file(tmp_path)
+    run = Run(files(folder), tmp_path / "state.db")
+    form = {"source": "files", "set.files.pattern": "rice.txt", "settings.files": "pattern: x"}
+
+    async with browser(run.pipeline, config=config_of(folder)) as client:
+        refused = await client.post("/runs", data=form)
+
+    assert refused.status_code == 400 and "pattern" in refused.text
+    assert await run.pipeline.runs() == []
+
+
+async def test_a_cards_own_button_runs_its_source_alone(tmp_path: Path) -> None:
+    folder = folder_with_a_corrupt_file(tmp_path)
+    run = Run(files(folder), tmp_path / "state.db")
+
+    async with browser(run.pipeline, config=config_of(folder)) as client:
+        assert 'name="only" value="files"' in (await client.get("/")).text
+        started = await client.post("/runs", data={"only": "files"})
+        await finish(client, started)
+
+    [report] = await run.pipeline.runs()
+    assert report.sources is None, "the only Source, so a full run"
 
 
 async def test_retrying_from_the_ui_twice_leaves_one_copy_of_each_chunk(tmp_path: Path) -> None:
@@ -238,3 +278,62 @@ async def test_a_run_without_failed_records_has_nothing_to_retry(tmp_path: Path)
 
     assert refused.status_code == 400 and "no Failed Records" in refused.text
     assert len(await run.pipeline.runs()) == 1, "no retry was started"
+
+
+def test_a_sources_filters_are_on_its_card_and_the_rest_under_more() -> None:
+    from libai_server.starting import narrowing_fields
+
+    fields = narrowing_fields("wb", {"type": "documents_reports"})
+
+    primary = [f.setting for f in fields if f.primary]
+    assert primary == ["country", "language", "document_type", "start_date", "max_records"]
+    assert {f.setting for f in fields if not f.primary} == {"ids", "page_size"}
+
+
+class ChoosableConnector(FileConnector):
+    """A Source that says which values its `pattern` setting takes, or fails to."""
+
+    def __init__(self, folder: Path, *, failing: bool = False) -> None:
+        super().__init__(FileConnectorConfig(path=folder))
+        self.failing = failing
+        self.asked = 0
+
+    async def choices(self) -> Mapping[str, Sequence[str]]:
+        self.asked += 1
+        if self.failing:
+            raise ConnectorError("the catalog is down")
+        return {"pattern": ["rice.txt", "roads.txt"]}
+
+
+async def test_a_setting_the_source_lists_values_for_is_chosen_from_a_list(
+    tmp_path: Path,
+) -> None:
+    folder = folder_with_two_files(tmp_path)
+    connector = ChoosableConnector(folder)
+    run = Run(connector, tmp_path / "state.db")
+    run.pipeline.connectors = (connector,)  # unwrapped: Run's wrapper would hide choices()
+
+    async with browser(run.pipeline, config=config_of(folder)) as client:
+        first = (await client.get("/")).text
+        await client.get("/")
+        started = await client.post(
+            "/runs", data={"only": "files", "set.files.pattern": "rice.txt"}
+        )
+        page = (await client.get(await finish(client, started))).text
+
+    assert '<select name="set.files.pattern">' in first and "<option>roads.txt</option>" in first
+    assert connector.asked == 1, "asked once, then kept"
+    assert "rice.txt" in page and "roads.txt" not in page
+
+
+async def test_a_source_that_cannot_list_its_values_gets_typed_inputs(tmp_path: Path) -> None:
+    folder = folder_with_two_files(tmp_path)
+    connector = ChoosableConnector(folder, failing=True)
+    run = Run(connector, tmp_path / "state.db")
+    run.pipeline.connectors = (connector,)
+
+    async with browser(run.pipeline, config=config_of(folder)) as client:
+        page = await client.get("/")
+
+    assert page.status_code == 200
+    assert '<input type="text" name="set.files.pattern"' in page.text

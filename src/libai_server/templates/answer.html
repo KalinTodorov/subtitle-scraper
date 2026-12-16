@@ -1,39 +1,53 @@
 {% extends "base.html" %}
+{% from "_macros.html" import page_head %}
 {% block title %}Answer · LibAI{% endblock %}
 {% block content %}
-<h1>Answer</h1>
-<form method="get" action="/answer">
-  <p>
-    <input type="search" name="q" value="{{ q }}" size="50" autofocus
-           placeholder="Did rural roads shorten trips to the health post?">
-    <button>Ask</button>
-  </p>
-  <p>
-    <label>Country <input name="country" value="{{ country }}" placeholder="Kenya"></label>
-    <label>Language <input name="language" value="{{ language }}" placeholder="English"></label>
-    <label>Document type <input name="document_type" value="{{ document_type }}" placeholder="Report"></label>
-    <label>Chunks <input type="number" name="k" value="{{ k }}" min="1" max="20"></label>
-  </p>
-  <p class="hint">The answer is written from the Chunks a search finds with these filters, and cites them by number.</p>
+{% call page_head("Answer", "Ask a question; the answer is written from the Chunks a search finds, and cites them by number.") %}{% endcall %}
+<form method="get" action="/answer" class="card">
+  <div class="card-body stack">
+    <div class="searchbar">
+      <input type="search" name="q" value="{{ q }}" autofocus placeholder="Did rural roads shorten trips to the health post?">
+      <button class="primary">Ask</button>
+    </div>
+    <div class="fields">
+      <label class="field">Country <input name="country" value="{{ country }}" placeholder="Kenya"></label>
+      <label class="field">Language <input name="language" value="{{ language }}" placeholder="English"></label>
+      <label class="field">Document type <input name="document_type" value="{{ document_type }}" placeholder="Report"></label>
+      <label class="field">Chunks <input type="number" name="k" value="{{ k }}" min="1" max="20"></label>
+      {% if models %}
+      <label class="field">Model
+        <select name="model">
+          {% for m in models %}
+          <option value="{{ m }}"{% if m == model %} selected{% endif %}>{{ m }}{% if is_free(m) %} (free){% endif %}</option>
+          {% endfor %}
+        </select>
+      </label>
+      {% endif %}
+    </div>
+  </div>
 </form>
 {% if error %}
 <p class="problem">{{ error }}</p>
 {% elif searched and not answer %}
-<p>No Chunks found{% if country or language or document_type %} for these filters{% endif %}: nothing to answer from.</p>
+<div class="card" style="margin-top:1.2rem"><p class="empty">No Chunks found{% if country or language or document_type %} for these filters{% endif %}: nothing to answer from.</p></div>
 {% elif answer %}
-<div class="answer">
+<h2>Answer <span class="position">{{ model }}</span></h2>
+<div class="answer card">
   {%- for part in answer.parts -%}
   {%- if part is string -%}{{ part }}{%- else -%}<a class="cite" href="#chunk-{{ part.number }}">[{{ part.number }}]</a>{%- endif -%}
   {%- endfor -%}
 </div>
 <h2>Chunks</h2>
-<ol class="hits">
+<ol class="hits card">
   {% for hit in answer.chunks %}
   <li id="chunk-{{ loop.index }}" class="hit{% if loop.index not in answer.cited %} uncited{% endif %}">
-    <span class="score">{{ "%.3f" | format(hit.score) }}</span>
-    <a href="{{ record_url(hit.chunk.key) }}"><span class="key">{{ hit.chunk.key }}</span></a>
-    <span class="position">{{ hit.chunk.position }}</span>
-    {% if loop.index not in answer.cited %}<span class="position">not cited</span>{% endif %}
+    <div class="hit-meta">
+      <span class="tag">[{{ loop.index }}]</span>
+      <span class="score">{{ "%.3f" | format(hit.score) }}</span>
+      <a href="{{ record_url(hit.chunk.key) }}"><span class="key">{{ hit.chunk.key }}</span></a>
+      <span class="position">{{ hit.chunk.position }}</span>
+      {% if loop.index not in answer.cited %}<span class="position">not cited</span>{% endif %}
+    </div>
     <p class="text">{{ hit.chunk.text }}</p>
   </li>
   {% endfor %}

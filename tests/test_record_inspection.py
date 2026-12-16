@@ -122,6 +122,16 @@ async def test_record_keys_lists_every_record_the_state_store_knows(tmp_path: Pa
     assert [key.source_id for key in keys] == ["rice.txt", "roads.txt"]
 
 
+async def test_record_states_hold_each_record_as_last_fetched(tmp_path: Path) -> None:
+    folder, state = folder_with_two_files(tmp_path), tmp_path / "state.db"
+    await Run(files(folder), state).pipeline.run()
+
+    states = await Run(files(folder), state).pipeline.record_states()
+
+    assert [s.key.source_id for s in states] == ["rice.txt", "roads.txt"]
+    assert all(s.record is not None and "size" in s.record.metadata for s in states)
+
+
 class BrokenSink(BlindSink):
     """A Sink whose store is down when asked what it holds."""
 

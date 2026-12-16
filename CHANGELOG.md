@@ -35,6 +35,10 @@ the same version with `uv version X.Y.Z`, commit, then tag `vX.Y.Z` and push the
   finds, with numbered citations that link to each Chunk, its Position and its Record. An
   `Answerer` asks a `Provider`; OpenRouter is the default, with a free model, and its key
   comes only from `OPENROUTER_API_KEY`. A rate-limited or failed request says so on the page.
+- The answer page picks its model from those `models:` lists under `answerer:`; by default
+  `openrouter/free` (OpenRouter's router to a free model with room, replacing a `:free`
+  model that stopped being free) and `deepseek/deepseek-v4-flash`. `Provider.complete`
+  takes an optional `model`, and `Answerer` the models it offers.
 - An optional `answerer:` section in the config, which the library keeps for the server
   and never reads.
 - `Pipeline.neighbourhood(key)`: what the graph links a Record to, as a `Neighbourhood` of

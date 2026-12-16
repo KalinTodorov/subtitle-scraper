@@ -2,15 +2,39 @@
 {% from "_macros.html" import summary, record_row, scope, retry_button %}
 {% block title %}Run {{ view.report.run_id }} · LibAI{% endblock %}
 {% block content %}
-<h1>Ingestion Run <code>{{ view.report.run_id }}</code></h1>
-{% if view.report.retry_of %}<p>Retries the Failed Records of <a href="/runs/{{ view.report.retry_of }}"><code>{{ view.report.retry_of }}</code></a>.</p>{% endif %}
-{% if view.report.sources is not none or view.report.narrowed %}<p>{{ scope(view.report) }}</p>{% endif %}
-{% if view.report.failed and not live %}{{ retry_button(view.report) }}{% endif %}
-<div id="run"{% if stream %} hx-ext="sse" sse-connect="{{ stream }}" sse-swap="message" hx-swap="none" sse-close="done"{% endif %}>
+<header class="page-head">
+  <div>
+    <div class="hint" style="margin:0 0 .3rem"><a href="/">Runs</a> / run</div>
+    <h1>Ingestion Run <code>{{ view.report.run_id }}</code></h1>
+    {% if view.report.started_at %}<p>Started {{ view.report.started_at.strftime("%Y-%m-%d %H:%M:%S") }}
+      {%- if view.report.sources is not none or view.report.narrowed %} · {{ scope(view.report) }}{% endif %}</p>{% endif %}
+    {% if view.report.retry_of %}<p>Retries the Failed Records of <a href="/runs/{{ view.report.retry_of }}"><code>{{ view.report.retry_of }}</code></a>.</p>{% endif %}
+  </div>
+  {% if view.report.failed and not live %}<div>{{ retry_button(view.report) }}</div>{% endif %}
+</header>
+<div id="run" class="stack"{% if stream %} hx-ext="sse" sse-connect="{{ stream }}" sse-swap="message" hx-swap="none" sse-close="done"{% endif %}>
   {{ summary(view, live) }}
-  <div id="records">
-    {% for row in view.rows.values() %}{{ record_row(row) }}
-    {% endfor %}
+  <div class="card">
+    <div class="card-head">
+      <h2>Records</h2>
+      <div class="tabs" id="record-tabs">
+        {% for value, label in [("all", "All"), ("in_progress", "In progress"), ("indexed", "Indexed"), ("skipped", "Skipped"), ("failed", "Failed")] %}
+        <button type="button" data-show="{{ value }}" aria-pressed="{{ 'true' if value == 'all' else 'false' }}">{{ label }}</button>
+        {% endfor %}
+      </div>
+    </div>
+    <div id="records" data-show="all">
+      {% for row in view.rows.values() %}{{ record_row(row) }}
+      {% endfor %}
+    </div>
   </div>
 </div>
+<script>
+  document.getElementById("record-tabs").addEventListener("click", event => {
+    const button = event.target.closest("button[data-show]");
+    if (!button) return;
+    document.getElementById("records").dataset.show = button.dataset.show;
+    for (const other of event.currentTarget.children) other.setAttribute("aria-pressed", other === button);
+  });
+</script>
 {% endblock %}

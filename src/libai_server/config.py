@@ -58,4 +58,5 @@ def build_answerer(
         raise ConfigError(
             f"{KEY_VARIABLE} holds characters a key cannot have (quotes pasted with it?)"
         )
-    return Answerer(OpenRouterProvider(config, key))
+    models = (config.model, *(m for m in config.models if m != config.model))
+    return Answerer(OpenRouterProvider(config, key), models)

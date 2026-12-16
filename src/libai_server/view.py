@@ -81,6 +81,11 @@ class RunView:
         self.report = RunReport()
         self.rows: dict[RecordKey, RecordRow] = {}
 
+    @property
+    def in_progress(self) -> int:
+        """Records the run has begun on but not yet finished with."""
+        return sum(1 for row in self.rows.values() if row.outcome is Outcome.IN_PROGRESS)
+
     @classmethod
     def from_events(cls, events: Iterable[PipelineEvent]) -> RunView:
         view = cls()
