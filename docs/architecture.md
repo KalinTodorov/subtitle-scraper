@@ -317,11 +317,16 @@ the question and one or more evidence quotes from its Content, never a Chunk. A 
 when its Chunk comes from that Record and holds a quote (`is_evidence`, ignoring case, with every
 run of whitespace as one space), so one labelled set scores the Sinks built with any chunker.
 `evaluate(search, questions, ks)` returns an `Evaluation`: recall@k, MRR, Record-level recall (the right Record
-by any Chunk) and each question's ranks.
+by any Chunk), each question's ranks, and each search's time (`clock`, `time.perf_counter` by
+default). A question's optional `kind` lets `Evaluation.of_kind` score exact-term questions apart
+from paraphrases (ticket 34).
 
 `benchmarks/retrieval.py` builds a Pipeline from a YAML file with no chunker, ingests the same
 Records once per chunker into a fresh memory Sink (downloading each payload once), and evaluates
-each Sink's search. It also reports how many questions are reachable at all: whether some Chunk holds the
+each Sink's search once per retrieval mode the YAML lists (a `SearchMode`, with or without the
+Reranker of the YAML's `retrieval:` section). Modes without reranking search through a Retriever
+built over the Pipeline's own open components, with its fusion settings and no Reranker. One
+untimed search per mode loads models before the timing starts. It also reports how many questions are reachable at all: whether some Chunk holds the
 evidence whole. The results and what they taught are in [learning-log.md](learning-log.md).
 
 ## The server (`libai_server`, ADR 0005)

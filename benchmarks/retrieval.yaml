@@ -1,5 +1,5 @@
 # Retrieval evaluation: the same Kenya Documents indexed once per chunker, then
-# asked the same labelled questions.
+# asked the same labelled questions in each retrieval mode.
 #   uv run python benchmarks/retrieval.py benchmarks/retrieval.yaml
 #
 # Each question names the Document that answers it and one or more evidence
@@ -7,6 +7,14 @@
 # from that Document and holds a quote (case and line breaks ignored).
 # Quotes avoid words the PDF text breaks: soft hyphens, which come out as a
 # U+FFFE character inside the word, and split ligatures ("educati on").
+#
+# Each question has a kind, and the report scores the kinds apart:
+#   exact       the question names a code or a proper name (a project, credit,
+#               organisation or person) found in at most two of the eleven
+#               Documents, and the answer's passage names it too. Keyword search
+#               should find these by the term alone.
+#   paraphrase  any other question: it asks in its own words, sharing few rare
+#               words with the answer. Semantic search should do better here.
 
 # The pipeline, less its chunker: each entry under `chunkers` is tried in turn.
 # State and sinks are replaced with memory ones, so every chunker starts empty.
@@ -29,12 +37,24 @@ pipeline:
   extractor: {type: pdf}
   embedder: {type: sentence_transformers, model: intfloat/multilingual-e5-small, batch_size: 32}
   sinks: [{type: memory}]
+  # Hybrid fusion at its defaults (20 candidates from each side, RRF k=60); the
+  # Reranker re-scores the top 20 candidates of a mode that has `rerank: true`.
+  retrieval:
+    reranker: {type: cross_encoder, model: cross-encoder/mmarco-mMiniLMv2-L12-H384-v1}
 
 chunkers:
   recursive-200: {type: recursive, max_tokens: 200, overlap: 30}
   page_aware-200: {type: page_aware, max_tokens: 200, overlap: 30}
   recursive-400: {type: recursive, max_tokens: 400, overlap: 50}
   page_aware-400: {type: page_aware, max_tokens: 400, overlap: 50}
+
+# Each chunker's index is searched in every mode. The memory Sink searches by
+# vector and by keyword (BM25), so no mode needs another store.
+modes:
+  semantic: {mode: semantic}
+  keyword: {mode: keyword}
+  hybrid: {mode: hybrid}
+  hybrid+rerank: {mode: hybrid, rerank: true}
 
 ks: [1, 3, 5, 10]
 
@@ -43,78 +63,157 @@ questions:
   - question: What share of loan losses above the first-loss threshold does IFC cover for K-Rep Bank's lending to private schools?
     source_id: "33065804"
     evidence: ["IFC will reimburse K-Rep Bank for 63%"]
+    kind: exact
   - question: How much has the number of private universities in Kenya grown over the last two decades?
     source_id: "33065806"
     evidence: ["grown from three to twenty-one"]
+    kind: paraphrase
   - question: What interest rate do Strathmore University students pay on their tuition loans?
     source_id: "33065806"
     evidence: ["base rate minus a 1 percent spread"]
+    kind: exact
   - question: How many small businesses were interviewed in the IFC survey of Kenyan MSMEs?
     source_id: "33878705"
     evidence: ["business owners of 111 Kenyan MSMEs"]
+    kind: paraphrase
   - question: How large was the typical cash shortfall of Kenyan small businesses during the pandemic?
     source_id: "33878705"
     evidence: ["median shortfall amounted to about $9,200"]
+    kind: paraphrase
   - question: Which sector saw demand rise for most of its small businesses during COVID-19?
     source_id: "33878705"
     evidence: ["The health sector is the only sector where the majority of MSMEs experienced an increase in demand"]
+    kind: paraphrase
   - question: How did the pandemic affect sales of biogas systems in Kenya?
     source_id: "32896651"
     evidence: ["the company reported higher sales than in previous years"]
+    kind: paraphrase
   - question: Why do households cooking with biogas spend less time cooking?
     source_id: "32896651"
     evidence: ["the biogas stove has two side-by-side burners"]
+    kind: paraphrase
   - question: What new tax did clean cookstove sellers face from July 2020?
     source_id: "32896651"
     evidence: ["newly imposed 14 percent value added tax"]
+    kind: paraphrase
   - question: How much money did each young entrepreneur receive as a business grant?
     source_id: "33661909"
     evidence: ["The business grant of $360"]
+    kind: paraphrase
   - question: How many of the youth entrepreneurs answered all three rounds of phone surveys?
     source_id: "33661909"
     evidence: ["83% of the sample reached in all three rounds"]
+    kind: paraphrase
   - question: Did business development services on their own help youth businesses survive COVID-19?
     source_id: "33661909"
     evidence: ["no corresponding effects of business development services alone"]
+    kind: paraphrase
   - question: What did it cost to connect a compound in a Nairobi informal settlement to piped water and sewerage?
     source_id: "33244980"
     evidence: ["1,100 cost of connection"]
+    kind: paraphrase
   - question: Before the study, how many landlords in Nairobi's informal settlements could have had their water cut off for arrears?
     source_id: "33244980"
     evidence: ["82% of property owners were eligible for disconnection"]
+    kind: paraphrase
   - question: How did property owners pay for the higher water bills after disconnection notices were enforced?
     source_id: "33244980"
     evidence: ["increased rental income by renting out additional space"]
+    kind: paraphrase
   - question: How much water did Kenyan utilities lose as non-revenue water at the time of appraisal?
     source_id: "33129276"
     evidence: ["average non-revenue water was 42 percent"]
+    kind: paraphrase
   - question: By how much did the 2009 extraordinary tariff adjustment raise water tariffs?
     source_id: "33129276"
     evidence: ["tariff increase between 70 and 100 percent"]
+    kind: paraphrase
   - question: What was Kenya's income per person when it became a lower middle-income country?
     source_id: "33437200"
     evidence: ["Gross National Income per capita reached US$1,280"]
+    kind: paraphrase
   - question: When was poverty in Kenya last measured before the statistics program, and at what rate?
     source_id: "33437200"
     evidence: ["measured as 43 percent in 2005-06"]
+    kind: paraphrase
   - question: How many wage workers lost their jobs when COVID-19 restrictions began in March 2020?
     source_id: "32840338"
     evidence: ["About 30 percent of Kenyans who had wage employment in January 2020 were laid off"]
+    kind: paraphrase
   - question: How many households received remittances or help from the government, NGOs or politicians?
     source_id: "32840338"
     evidence: ["11 percent of households received remittances or assistance"]
+    kind: paraphrase
   - question: How long do laboratory tests on imported seed potatoes take?
     source_id: "32847123"
     evidence: ["The laboratory tests take 14 days"]
+    kind: paraphrase
   - question: How many of the potato varieties from KALRO and KEPHIS can be used for processing?
     source_id: "32847123"
     evidence: ["Only 5% of varieties from KALRO and KEPHIS are suitable for processing"]
+    kind: exact
   - question: How fast is Kenya's economy expected to grow in 2022 and 2023?
     source_id: "33671017"
     evidence: ["projected to grow by 4.9 percent per year"]
-  - question: Will Kenya vaccinate 40 percent of its population against COVID-19 by the end of 2021?
+    kind: paraphrase
+  - question: Is Kenya on track to immunise two in five of its people against COVID-19 by the end of 2021?
     source_id: "33671017"
     evidence: ["will miss the target of vaccinating 40 percent"]
+    kind: paraphrase
   - question: Where does imported seed potato arrive in Kenya and who inspects it?
     source_id: "32847123"
     evidence: ["At the port of Mombasa, KEPHIS inspectors sample the seed"]
+    kind: paraphrase
+  # Added for the comparison of retrieval modes (ticket 34): all exact-term questions.
+  - question: How much of credit IDA-57170 was actually disbursed?
+    source_id: "33437200"
+    evidence: ["IDA-57170 50,000,000 50,000,000 48,776,218"]
+    kind: exact
+  - question: When did program P149718 close?
+    source_id: "33437200"
+    evidence: ["P149718 10-Sep-2015 10-Feb-2016 18-Oct-2018 31-Dec-2020 31-Dec-2020"]
+    kind: exact
+  - question: For how many macroeconomic datasets was the IMF's DQAF to be compiled?
+    source_id: "33437200"
+    evidence: ["for five macro-economic datasets"]
+    kind: exact
+  - question: When was the Nairobi Sanitation OBA Project P131512 approved?
+    source_id: "33129276"
+    evidence: ["approved on 17 December 2012"]
+    kind: exact
+  - question: How much did grant P162248 add to the cost of the Nairobi Sanitation Project?
+    source_id: "33129276"
+    evidence: ["a separate small grant to allow for an additional $2.6 million cost"]
+    kind: exact
+  - question: How many youth does the KYEOP impact evaluation cover?
+    source_id: "33661909"
+    evidence: ["This study comprises 9,380 youth"]
+    kind: exact
+  - question: When did NACOSTI first give the Nairobi water study its research permit?
+    source_id: "33244980"
+    evidence: ["for Science, Technology and Innovation (NACOSTI) in 2014"]
+    kind: exact
+  - question: What kind of bank was SFOM, the parent of Commercial Bank of Africa?
+    source_id: "33065806"
+    evidence: ["(SFOM), a Swiss-based consortium bank"]
+    kind: exact
+  - question: Who are K-Rep Bank's shareholders?
+    source_id: "33065804"
+    evidence: ["K-Rep Bank shareholders are K-Rep Group Limited"]
+    kind: exact
+  - question: Which households in the RRPS sample were registered by the UNHCR?
+    source_id: "32840338"
+    evidence: ["stateless people registered by the UNHCR"]
+    kind: exact
+  - question: How was Sistema.bio chosen to take part in the clean cooking study?
+    source_id: "32896651"
+    evidence: ["was competitively selected to participate in the study through an open solicitation process"]
+    kind: exact
+  - question: What does UPOV give the breeders of new plant varieties?
+    source_id: "32847123"
+    evidence: ["provides breeders of new plant varieties with intellectual property protection"]
+    kind: exact
+  - question: What has the G20's DSSI helped Kenya compensate for?
+    source_id: "33671017"
+    evidence: ["Initiative (DSSI) have helped to compensate for weak"]
+    kind: exact

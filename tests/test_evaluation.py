@@ -24,11 +24,14 @@ def hit(source_id: str, text: str) -> SearchHit:
     return SearchHit(chunk=chunk, score=0.5)
 
 
-def question(text: str, source_id: str, *evidence: str) -> LabelledQuestion:
+def question(
+    text: str, source_id: str, *evidence: str, kind: str | None = None
+) -> LabelledQuestion:
     return LabelledQuestion(
         question=text,
         key=RecordKey(source="docs", source_id=source_id),
         evidence=list(evidence),
+        kind=kind,
     )
 
 
@@ -120,3 +123,55 @@ async def test_recall_deeper_than_the_search_went_is_refused() -> None:
 async def test_no_questions_is_refused() -> None:
     with pytest.raises(ValueError, match="question"):
         await evaluate(FakeSearch({}), [], ks=(1,))
+
+
+class FakeClock:
+    """A clock each search moves forward by the next of the given durations."""
+
+    def __init__(self, *durations: float) -> None:
+        self.durations = list(durations)
+        self.now = 100.0
+        self.started = False
+
+    def __call__(self) -> float:
+        if self.started:  # the search is over: it took the next duration
+            self.now += self.durations.pop(0)
+        self.started = not self.started
+        return self.now
+
+
+async def test_each_search_is_timed_and_the_times_averaged() -> None:
+    search = FakeSearch({"Q1": [], "Q2": [], "Q3": []})
+    questions = [question(q, "a", "x") for q in ("Q1", "Q2", "Q3")]
+
+    result = await evaluate(search, questions, ks=(1,), clock=FakeClock(0.1, 0.9, 0.2))
+
+    assert [r.seconds for r in result.results] == pytest.approx([0.1, 0.9, 0.2])
+    assert result.mean_seconds == pytest.approx(0.4)
+    assert result.median_seconds == pytest.approx(0.2)  # the slow one weighs less
+
+
+async def test_questions_of_one_kind_are_scored_apart() -> None:
+    search = FakeSearch(
+        {
+            "Code?": [hit("a", "Credit IDA-57170")],  # rank 1
+            "Name?": [hit("x", "-"), hit("b", "approved by NACOSTI")],  # rank 2
+            "Paraphrase?": [hit("x", "-")],  # missed
+        }
+    )
+    questions = [
+        question("Code?", "a", "IDA-57170", kind="exact"),
+        question("Name?", "b", "NACOSTI", kind="exact"),
+        question("Paraphrase?", "c", "rental income", kind="paraphrase"),
+    ]
+
+    result = await evaluate(search, questions, ks=(1, 2))
+
+    exact = result.of_kind("exact")
+    assert [r.question.question for r in exact.results] == ["Code?", "Name?"]
+    assert exact.recall(1) == 0.5
+    assert exact.mrr == pytest.approx((1 + 1 / 2) / 2)
+    assert exact.depth == 2
+    assert result.of_kind("paraphrase").recall(2) == 0.0
+    with pytest.raises(ValueError, match="numbers"):
+        result.of_kind("numbers")

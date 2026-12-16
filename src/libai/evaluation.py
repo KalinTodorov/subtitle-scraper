@@ -9,6 +9,8 @@ chunker, which is what comparing chunkers needs.
 
 from __future__ import annotations
 
+import statistics
+import time
 import unicodedata
 from collections.abc import Awaitable, Callable, Sequence
 
@@ -31,6 +33,10 @@ class LabelledQuestion(_Model):
     key: RecordKey
     #: Excerpts of the Record's Content that answer the question; any one is enough.
     evidence: list[str] = Field(min_length=1)
+    #: What sort of question it is (say, "exact" when it names a code or a name the
+    #: answer uses, "paraphrase" when it shares few words with it): `Evaluation.of_kind`
+    #: scores each kind apart, since search modes differ most between them.
+    kind: str | None = None
 
 
 class QuestionResult(_Model):
@@ -41,6 +47,8 @@ class QuestionResult(_Model):
     rank: int | None
     #: The rank of the first hit from the right Record, evidence or not.
     record_rank: int | None
+    #: How long the search took to answer, in seconds.
+    seconds: float
 
 
 class Evaluation(_Model):
@@ -49,6 +57,13 @@ class Evaluation(_Model):
     results: list[QuestionResult] = Field(min_length=1)
     #: How many hits the search was asked for per question: no k beyond it can be scored.
     depth: int
+
+    def of_kind(self, kind: str) -> Evaluation:
+        """The same evaluation over the questions of one kind only."""
+        results = [r for r in self.results if r.question.kind == kind]
+        if not results:
+            raise ValueError(f"No question is of kind {kind!r}")
+        return Evaluation(results=results, depth=self.depth)
 
     def recall(self, k: int) -> float:
         """The share of questions with a relevant hit in the top `k`.
@@ -69,6 +84,16 @@ class Evaluation(_Model):
     def mrr(self) -> float:
         """Mean reciprocal rank over the top `depth` hits; a question missed there scores 0."""
         return sum(1 / r.rank for r in self.results if r.rank is not None) / len(self.results)
+
+    @property
+    def mean_seconds(self) -> float:
+        """How long a search took on average, in seconds."""
+        return statistics.fmean(r.seconds for r in self.results)
+
+    @property
+    def median_seconds(self) -> float:
+        """How long the middle search took, in seconds: one slow outlier moves it little."""
+        return statistics.median(r.seconds for r in self.results)
 
     def _share(self, k: int, rank: Callable[[QuestionResult], int | None]) -> float:
         if k > self.depth:
@@ -104,20 +129,30 @@ def _comparable(text: str) -> str:
 
 
 async def evaluate(
-    search: Search, questions: Sequence[LabelledQuestion], ks: Sequence[int] = (1, 5, 10)
+    search: Search,
+    questions: Sequence[LabelledQuestion],
+    ks: Sequence[int] = (1, 5, 10),
+    clock: Callable[[], float] = time.perf_counter,
 ) -> Evaluation:
-    """Ask `search` each question for its top `max(ks)` hits and rank the first relevant one."""
+    """Ask `search` each question for its top `max(ks)` hits and rank the first relevant one.
+
+    Each search is timed with `clock` (seconds), one question at a time, so
+    the times are comparable between searches evaluated the same way.
+    """
     if not questions:
         raise ValueError("An evaluation needs at least one labelled question")
     depth = max(ks)
     results: list[QuestionResult] = []
     for question in questions:
+        start = clock()
         hits = await search(question.question, depth)
+        seconds = clock() - start
         results.append(
             QuestionResult(
                 question=question,
                 rank=_first(hits, question, is_evidence),
                 record_rank=_first(hits, question, is_from_record),
+                seconds=seconds,
             )
         )
     return Evaluation(results=results, depth=depth)

@@ -1,4 +1,4 @@
-"""Compare chunkers by retrieval: recall@k and MRR over a labelled question set.
+"""Compare chunkers and retrieval modes: recall@k and MRR over a labelled question set.
 
     uv run python benchmarks/retrieval.py benchmarks/retrieval.yaml
 
@@ -7,14 +7,19 @@ or one chunker per process, gathering the outcomes in one file:
     uv run python benchmarks/retrieval.py benchmarks/retrieval.yaml \
         --results .libai/retrieval.json --only recursive-200
 
-The YAML holds a pipeline without a chunker, the chunkers to compare, and the
-labelled questions (see benchmarks/retrieval.yaml). For each chunker the same
-Records are ingested into a fresh memory Sink and every question is searched.
-Payloads are downloaded once and kept in memory for the later chunkers.
+The YAML holds a pipeline without a chunker, the chunkers to compare, the
+retrieval modes to compare, and the labelled questions (see
+benchmarks/retrieval.yaml). For each chunker the same Records are ingested into
+a fresh memory Sink, which searches both by vector and by keyword, and every
+question is asked once per retrieval mode of that one index. Payloads are
+downloaded once and kept in memory for the later chunkers.
 
 Besides recall and MRR it reports, per chunker, how many questions are
 reachable at all: whether some Chunk holds the evidence whole. A quote cut by
-a Chunk boundary cannot be found, however good the embedder.
+a Chunk boundary cannot be found, however good the search. Per mode it reports
+how long a search took (median and mean over the questions), the scores of each
+kind of question apart (exact terms against paraphrases), and how much time a
+Reranker adds to the same mode without it.
 """
 
 from __future__ import annotations
@@ -29,9 +34,9 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
-from libai import build_pipeline
+from libai import Pipeline, Retriever, build_pipeline
 from libai.config import resolve_env
-from libai.core import Chunk, Content, Record, RecordKey
+from libai.core import Chunk, Content, Record, RecordKey, SearchHit, SearchMode
 from libai.evaluation import Evaluation, LabelledQuestion, evaluate, is_evidence
 
 
@@ -43,6 +48,17 @@ class _Question(BaseModel):
     question: str
     source_id: str
     evidence: list[str] = Field(min_length=1)
+    kind: str | None = None
+
+
+class _Mode(BaseModel):
+    """A way to search the same index: a SearchMode, with or without the Reranker."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: SearchMode
+    #: Re-score with the Reranker the pipeline's `retrieval:` section names.
+    rerank: bool = False
 
 
 class _Benchmark(BaseModel):
@@ -50,6 +66,9 @@ class _Benchmark(BaseModel):
 
     pipeline: dict[str, Any]
     chunkers: dict[str, dict[str, Any]] = Field(min_length=1)
+    modes: dict[str, _Mode] = Field(
+        default={"semantic": _Mode(mode=SearchMode.SEMANTIC)}, min_length=1
+    )
     ks: list[int] = Field(default=[1, 3, 5, 10], min_length=1)
     source: str
     questions: list[_Question] = Field(min_length=1)
@@ -60,9 +79,15 @@ class _Benchmark(BaseModel):
                 question=question.question,
                 key=RecordKey(source=self.source, source_id=question.source_id),
                 evidence=question.evidence,
+                kind=question.kind,
             )
             for question in self.questions
         ]
+
+    @property
+    def kinds(self) -> list[str]:
+        """The kinds of question in the set, in the order they first appear."""
+        return list(dict.fromkeys(q.kind for q in self.questions if q.kind is not None))
 
 
 class _CachingConnector:
@@ -118,7 +143,8 @@ class _RecordingChunker:
 
 class _Outcome(BaseModel):
     name: str
-    evaluation: Evaluation
+    #: One evaluation of the chunker's index per retrieval mode, by mode name.
+    evaluations: dict[str, Evaluation]
     chunks: int
     mean_chars: float
     reachable: int
@@ -153,16 +179,17 @@ async def run_one(
         seconds = time.perf_counter() - start
         for failure in report.failed:
             print(f"  failed: {failure.key} at {failure.stage}: {failure.reason}")
-        evaluation = await evaluate(
-            lambda query, k: pipeline.search(query, k), questions, ks=benchmark.ks
-        )
+        evaluations = {
+            mode: await evaluate_mode(pipeline, spec, questions, benchmark.ks)
+            for mode, spec in benchmark.modes.items()
+        }
     chunks = [chunk for record in recorder.chunks.values() for chunk in record]
     reachable = sum(
         1 for question in questions if any(is_evidence(chunk, question) for chunk in chunks)
     )
     return _Outcome(
         name=name,
-        evaluation=evaluation,
+        evaluations=evaluations,
         chunks=len(chunks),
         mean_chars=sum(len(c.text) for c in chunks) / max(len(chunks), 1),
         reachable=reachable,
@@ -171,33 +198,104 @@ async def run_one(
     )
 
 
-def print_summary(outcomes: Sequence[_Outcome], ks: Sequence[int], questions: int) -> None:
-    depth = max(ks)
-    recall = "  ".join(f"R@{k:<3}" for k in ks)
-    print(
-        f"\n{'chunker':<16} {'chunks':>6} {'chars':>6} {'reach':>5}  {recall}"
-        f"  MRR@{depth:<3} Doc@1  Doc@{depth:<3} ingest"
-    )
+async def evaluate_mode(
+    pipeline: Pipeline, spec: _Mode, questions: list[LabelledQuestion], ks: Sequence[int]
+) -> Evaluation:
+    """Ask every question of the open pipeline's index in one retrieval mode.
+
+    One search runs first, untimed, so loading a model on first use (the
+    cross-encoder's) is not charged to the first question.
+    """
+    configured = pipeline.retriever
+    if spec.rerank:
+        if configured is None or configured.reranker is None:
+            raise SystemExit("A mode with rerank: true needs a reranker under pipeline.retrieval")
+        retriever = configured
+    else:
+        # Over the pipeline's own open components, with its fusion settings but no Reranker.
+        retriever = Retriever(
+            embedder=pipeline.embedder,
+            sinks=pipeline.sinks,
+            config=None if configured is None else configured.config,
+        )
+
+    async def ask(query: str, k: int) -> Sequence[SearchHit]:
+        return await retriever.search(query, k, mode=spec.mode)
+
+    await ask(questions[0].question, max(ks))
+    return await evaluate(ask, questions, ks=ks)
+
+
+def _rows(outcomes: Sequence[_Outcome]) -> list[tuple[str, Evaluation]]:
+    """Every (chunker, mode) evaluation, labelled "chunker mode", chunker by chunker."""
+    return [
+        (f"{outcome.name} {mode}", evaluation)
+        for outcome in outcomes
+        for mode, evaluation in outcome.evaluations.items()
+    ]
+
+
+def print_indexes(outcomes: Sequence[_Outcome], questions: int) -> None:
+    print(f"\n{'chunker':<16} {'chunks':>6} {'chars':>6} {'reach':>5}  ingest")
     for outcome in outcomes:
-        scores = outcome.evaluation
-        recalls = "  ".join(f"{scores.recall(k):5.2f}" for k in ks)
         print(
             f"{outcome.name:<16} {outcome.chunks:>6} {outcome.mean_chars:>6.0f}"
-            f" {outcome.reachable:>2}/{questions:<2}  {recalls}  {scores.mrr:6.3f}"
-            f"  {scores.record_recall(1):5.2f}  {scores.record_recall(depth):6.2f}"
-            f"  {outcome.ingest_seconds:5.0f}s"
+            f" {outcome.reachable:>2}/{questions:<2}  {outcome.ingest_seconds:5.0f}s"
         )
 
 
-def print_ranks(outcomes: Sequence[_Outcome]) -> None:
-    """Each question's rank of its first relevant hit, per chunker ('-' when missed)."""
-    print("\nRank of the first relevant hit, question by question:")
-    header = "  ".join(f"{outcome.name[:14]:>14}" for outcome in outcomes)
-    print(f"{'':>3}  {header}  question")
-    rows = zip(*(outcome.evaluation.results for outcome in outcomes), strict=True)
-    for n, row in enumerate(rows, start=1):
-        cells = "  ".join(f"{'-' if result.rank is None else result.rank:>14}" for result in row)
-        print(f"{n:>3}  {cells}  {row[0].question.question[:70]}")
+def print_scores(rows: Sequence[tuple[str, Evaluation]], ks: Sequence[int], title: str) -> None:
+    depth = max(ks)
+    recall = "  ".join(f"R@{k:<3}" for k in ks)
+    print(f"\n{title}")
+    print(
+        f"{'chunker mode':<32} {'n':>3}  {recall}  MRR@{depth:<3} Doc@1  Doc@{depth:<3}"
+        " ms(med) ms(mean)"
+    )
+    for label, scores in rows:
+        recalls = "  ".join(f"{scores.recall(k):5.2f}" for k in ks)
+        print(
+            f"{label:<32} {len(scores.results):>3}  {recalls}  {scores.mrr:6.3f}"
+            f"  {scores.record_recall(1):5.2f}  {scores.record_recall(depth):6.2f}"
+            f"  {scores.median_seconds * 1000:7.0f} {scores.mean_seconds * 1000:8.0f}"
+        )
+
+
+def print_rerank_latency(outcomes: Sequence[_Outcome], modes: dict[str, _Mode]) -> None:
+    """What each reranked mode adds to the same SearchMode without reranking, per search."""
+    pairs = [
+        (reranked, plain)
+        for reranked, spec in modes.items()
+        if spec.rerank
+        for plain, other in modes.items()
+        if not other.rerank and other.mode is spec.mode
+    ]
+    if not pairs:
+        return
+    print("\nTime reranking adds per search:")
+    for outcome in outcomes:
+        for reranked, plain in pairs:
+            with_, without = outcome.evaluations[reranked], outcome.evaluations[plain]
+            print(
+                f"  {outcome.name}: {plain} -> {reranked}: median"
+                f" +{(with_.median_seconds - without.median_seconds) * 1000:.0f} ms"
+                f" ({without.median_seconds * 1000:.0f} -> {with_.median_seconds * 1000:.0f}),"
+                f" mean +{(with_.mean_seconds - without.mean_seconds) * 1000:.0f} ms"
+            )
+
+
+def print_ranks(rows: Sequence[tuple[str, Evaluation]]) -> None:
+    """Each question's rank of its first relevant hit, per chunker and mode ('-' when missed)."""
+    print("\nRank of the first relevant hit, question by question. Columns:")
+    for column, (label, _) in enumerate(rows, start=1):
+        print(f"  {column:>2}: {label}")
+    header = "".join(f"{column:>4}" for column in range(1, len(rows) + 1))
+    print(f"{'':>3} {'kind':<10}{header}  question")
+    results = zip(*(evaluation.results for _, evaluation in rows), strict=True)
+    for n, row in enumerate(results, start=1):
+        cells = "".join(f"{'-' if result.rank is None else result.rank:>4}" for result in row)
+        kind = row[0].question.kind or ""
+        print(f"{n:>3} {kind:<10}{cells}  {row[0].question.question[:70]}")
 
 
 async def main() -> None:
@@ -229,8 +327,17 @@ async def main() -> None:
     order = [n for n in benchmark.chunkers if n in saved.outcomes]
     order += [n for n in saved.outcomes if n not in order]
     outcomes = [saved.outcomes[name] for name in order]
-    print_summary(outcomes, benchmark.ks, len(questions))
-    print_ranks(outcomes)
+    rows = _rows(outcomes)
+    print_indexes(outcomes, len(questions))
+    print_scores(rows, benchmark.ks, "All questions:")
+    for kind in benchmark.kinds:
+        print_scores(
+            [(label, evaluation.of_kind(kind)) for label, evaluation in rows],
+            benchmark.ks,
+            f"Questions of kind {kind!r}:",
+        )
+    print_rerank_latency(outcomes, benchmark.modes)
+    print_ranks(rows)
 
 
 if __name__ == "__main__":

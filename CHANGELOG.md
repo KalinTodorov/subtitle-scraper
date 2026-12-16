@@ -85,6 +85,11 @@ the same version with `uv version X.Y.Z`, commit, then tag `vX.Y.Z` and push the
   Reranker's top `k`, scored by it; leaving `reranker` out skips reranking. `Retriever` takes
   one as `reranker=`. The model loads on the first rerank, so ingestion never loads it.
 
+- `libai.evaluation` times each search: `QuestionResult.seconds`, and
+  `Evaluation.median_seconds` and `mean_seconds`; `evaluate(..., clock=)` takes the clock.
+  `LabelledQuestion.kind` (optional) and `Evaluation.of_kind(kind)` score one kind of
+  question apart. `benchmarks/retrieval.py` compares retrieval modes as well as chunkers.
+
 ### Changed
 
 - A search without a mode (`search(query)`, `libai search QUERY`, the server's search and

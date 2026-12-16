@@ -2,6 +2,43 @@
 
 What each piece of work taught, in a few lines. Decisions themselves live in `docs/adr/`.
 
+## 34: Retrieval evaluation compares retrieval modes (implemented and drafted by Claude; rewrite it in your own words)
+
+`benchmarks/retrieval.py benchmarks/retrieval.yaml` now searches each chunker's index four ways: semantic, keyword (BM25), hybrid (both fused by RRF, 20 candidates each, k=60), and hybrid with the cross-encoder reranking its top 20. The labelled set grew from 26 to 39 questions. 16 are **exact**: the question names a code or a proper name (a project ID, a credit number, an organisation) found in at most two of the 11 Documents, and the answer's passage names it too. The other 23 are **paraphrases**. The 13 new questions are all exact (`P131512`, `IDA-57170`, `NACOSTI`, `UPOV`, `Sistema.bio`...). Question 25 nearly quoted its answer ("Will Kenya vaccinate 40 percent…") and now asks "two in five". Same 11 Documents, multilingual-e5-small and `mmarco-mMiniLMv2-L12-H384-v1` on the CPU, memory Sink, Windows, December 2026.
+
+MRR@10 over all 39 questions (R@1 in brackets):
+
+| Mode | recursive-200 | page_aware-200 | recursive-400 | page_aware-400 |
+|---|---|---|---|---|
+| semantic | 0.623 (0.49) | 0.641 (0.56) | 0.676 (0.54) | 0.658 (0.54) |
+| keyword | 0.598 (0.44) | 0.649 (0.56) | 0.696 (0.56) | **0.756** (0.64) |
+| hybrid | 0.690 (0.54) | 0.692 (0.62) | 0.776 (0.67) | 0.742 (0.62) |
+| hybrid + rerank | **0.752** (0.64) | **0.732** (0.64) | **0.830** (0.74) | **0.785** (0.67) |
+
+MRR@10 by kind of question, exact / paraphrase:
+
+| Mode | recursive-200 | page_aware-200 | recursive-400 | page_aware-400 |
+|---|---|---|---|---|
+| semantic | 0.778 / 0.516 | 0.844 / 0.500 | 0.807 / 0.584 | 0.760 / 0.587 |
+| keyword | 0.749 / 0.493 | 0.790 / 0.551 | 0.875 / 0.571 | 0.906 / 0.652 |
+| hybrid | 0.812 / 0.604 | 0.825 / 0.600 | 0.896 / 0.693 | 0.834 / 0.678 |
+| hybrid + rerank | 0.891 / 0.655 | 0.865 / 0.640 | 0.906 / 0.777 | 0.938 / 0.679 |
+
+Median time per search, in ms: semantic 103 / 125 / 59 / 78, keyword 55 / 57 / 53 / 61, hybrid 155 / 213 / 117 / 158, hybrid + rerank 776 / 840 / 1509 / 1558. Reranking adds **about 620 ms per search with 200-token Chunks and 1400 ms with 400-token Chunks**.
+
+What was observed:
+
+- **Hybrid beat semantic on every chunker, and reranking beat hybrid on every chunker.** Hybrid added 0.05 to 0.10 of MRR over semantic, and reranking another 0.04 to 0.06, mostly at rank 1. With 39 questions one question is 0.026, so each gap is two to four questions. What makes it convincing is that the direction is the same on all four indexes. By kind, reranking beat hybrid on both kinds everywhere (on page_aware-400's paraphrases by 0.001). Hybrid beat semantic on paraphrases everywhere and on exact questions on three indexes of four. Each gap on its own is small.
+- **Hybrid is not always better than keyword alone.** On page_aware-400 keyword search scored 0.756 and hybrid 0.742. RRF gives the two lists equal weight, so when one list is clearly better, fusing it with the weaker one can pull a right answer from rank 1 to rank 2. Hybrid's value is that it is never the worst: it was the best or close to it on every index, where semantic and keyword each lost badly somewhere.
+- **Keyword search was stronger than expected, even on paraphrases.** It beat semantic search on paraphrases on two of the four indexes. Part of this is the labelled set: the questions were written by reading the answer passage, so they reuse its words ("biogas", "non-revenue water", "tariff") even when they rephrase the rest. Real users who have not read the Document would share fewer words with it. The other part is the embedder: e5-small is small, and ticket 20 already saw it miss answers that are numbers in running text.
+- **Semantic search did not fail on exact terms.** Its exact-question MRR was 0.76 to 0.84. The exact questions also carry topic words, and the embedder's tokenizer breaks a code into pieces that still match. Keyword search was clearly better where the code was the only clue: "How much of credit IDA-57170 was actually disbursed?" ranks 2 in keyword mode on every index, and semantically 9, 1, 4 and missed.
+- **A code that is everywhere does not help.** `P149718` is printed in the header of all 68 pages of its ICR, so every Chunk of that Document holds it. Keyword search then ranks those Chunks by the question's other words, and "close" is not "Closing" without stemming. Keyword search missed "When did program P149718 close?" on all four indexes. The reranker, which reads the question and the Chunk together, put the right Chunk at rank 1 or 2 on three of them. An exact term finds the Document; it does not find the passage inside it.
+- **Reranking costs time in proportion to Chunk length.** A cross-encoder reads every (query, Chunk) pair together: 20 pairs per search here. Doubling the Chunk size roughly doubled the time it added (620 to 1400 ms on the CPU). That is 5 to 13 times what the hybrid search itself takes, and enough to notice in the search playground. `rerank_candidates` trades that time against how deep the reranker looks; only 20 was measured.
+- **Hybrid costs about what its two halves cost together.** The memory Sink searches on the event loop, so `asyncio.gather` overlaps nothing: semantic plus keyword is about hybrid. A Sink that searches in another process (Postgres) can run the two at the same time.
+- **The question no mode finds is still missed.** "How did property owners pay for the higher water bills…" (answer: "increased rental income by renting out additional space") shares no rare word with its answer. Keyword search cannot find it, and the embedder ranks other Chunks about water bills higher. Only the reranker on recursive-200 found it, at rank 6. The numbers ticket 20 blamed on the embedder moved only partly: "median shortfall amounted to about $9,200" moved to rank 1 in keyword mode on both page_aware indexes (from 10 and 5 semantically), but stayed missed in every mode on recursive-400.
+- **Time each search after a warm-up, and report the median.** The cross-encoder loads on the first rerank, which takes seconds, so each mode runs one untimed search before its questions. One slow search on Windows moved page_aware-400's keyword mean to 83 ms while the median stayed at 61 ms. The clock is a parameter of `evaluate`, so the test of the timing uses a fake clock and asserts exact durations.
+- **Comparing modes on one index needs a Retriever without the Reranker.** The YAML's `retrieval:` section gives the Pipeline a Retriever with the reranker. The benchmark builds a second Retriever over the same open Embedder and Sinks, with the same fusion settings and no reranker. No re-ingestion is needed, and both Retrievers search the same Chunks.
+
 ## 33: Keyword search in Postgres, alongside pgvector (implemented and drafted by Claude; rewrite it in your own words)
 
 - **Postgres finds the Chunks; it does not rank them the way BM25 does.** `ts_rank` and `ts_rank_cd` count how often and how close the query's words appear, but know nothing about how many Chunks hold a word: no IDF. With the `simple` configuration, which keeps "the", nothing in `ts_rank` stops a Chunk that says "the" three times from outranking the one with the rare query word. That is the case the contract's rare-word check tests. So the GIN index answers "which Chunks hold any query word", and BM25 is worked out in the same SQL query: document frequencies from the matching Chunks, Chunk count and average length from the Chunks the filters keep. Same formula and statistics as the memory Sink, so the two Sinks pass one contract suite. The words themselves differ a little: Postgres' parser keeps `covid-19` whole and also splits it into `covid` and `19`, and keeps a URL or `3.5` as one word, where `\w+` splits them. So the two Sinks can score such text differently.

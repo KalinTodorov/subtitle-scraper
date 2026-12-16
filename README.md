@@ -215,12 +215,15 @@ names the Record that answers it and one or more evidence quotes from that Recor
 A hit counts when its Chunk comes from that Record and holds a quote, ignoring case and
 line breaks. Labels never name Chunks, so one labelled set scores indexes built with any
 chunker. `evaluate(search, questions, ks=(1, 5, 10))` returns recall@k (the share of
-questions answered in the top k), MRR, and Record-level recall (the right Record, by any
-of its Chunks).
+questions answered in the top k), MRR, Record-level recall (the right Record, by any
+of its Chunks), and how long the searches took (`median_seconds`, `mean_seconds`). A
+question may have a `kind` ("exact", "paraphrase"); `Evaluation.of_kind(kind)` scores one
+kind apart.
 
 `benchmarks/retrieval.py benchmarks/retrieval.yaml` indexes 11 Kenya Documents once per
-chunker and asks the same 26 questions of each index. The findings are in
-`docs/learning-log.md`.
+chunker and asks the same 39 questions of each index in each retrieval mode (semantic,
+keyword, hybrid, hybrid with reranking), reporting exact-term and paraphrased questions
+apart and the time reranking adds. The findings are in `docs/learning-log.md`.
 
 ## Web UI
 
