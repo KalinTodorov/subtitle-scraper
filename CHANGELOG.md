@@ -69,6 +69,11 @@ the same version with `uv version X.Y.Z`, commit, then tag `vX.Y.Z` and push the
   found by both modes appears once, scored by its fused RRF score. The `retrieval:` section
   sets `semantic_candidates`, `keyword_candidates` (each at least `k`) and `rrf_k` (default
   60); `Retriever` takes them as `config=RetrievalConfig(...)` (exported from `libai`).
+- The pgvector Sink is KeywordSearchable: Postgres full-text search over a generated
+  `tsvector` column (configuration `simple`: lowercased, no stemming, no stop words, for
+  Documents in any language) with a GIN index, ranked by BM25 in SQL over the Chunks the
+  filters keep. Hybrid search, filters included, runs against one database. A table made
+  before this change gains the columns and index when the Sink opens.
 - Reranking: a `Reranker` Protocol (`rerank(query, hits, k)`, exported from `libai`),
   checked by `RerankerContract`: it returns only hits it was given, at most `k`, best first.
   A deterministic `fake` Reranker (query-word overlap) for tests, and a `cross_encoder`
@@ -82,7 +87,7 @@ the same version with `uv version X.Y.Z`, commit, then tag `vX.Y.Z` and push the
 ### Changed
 
 - A search without a mode (`search(query)`, `libai search QUERY`, the server's search and
-  answer pages) is hybrid when a Sink searches by keyword (the memory Sink does), and semantic
+  answer pages) is hybrid when a Sink searches by keyword (the memory and pgvector Sinks do), and semantic
   otherwise (`Retriever.default_mode`). Hybrid hits carry RRF scores (around 0.03 at the top
   with the default constant), not cosine similarities. Pass `mode=SearchMode.SEMANTIC` or
   `--mode semantic` for the old ranking.

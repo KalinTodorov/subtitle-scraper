@@ -93,9 +93,11 @@ In **semantic** mode the Retriever embeds the query with the configured
 the `SearchFilters` keep: any of several Sources, countries, languages or document types, and
 a date range. In **keyword** mode it asks the first `KeywordSearchable` Sink for the Chunks
 whose words match the query, ranked by BM25 — no Embedder is involved, and a keyword index is
-bound to no embedder (ADR 0003 binds vector indexes only). `MemorySink` answers both modes
-from the Chunks it holds: cosine over the vectors, BM25 over the text, so a project code or a
-rare name is found even when semantic search ranks it badly. With no Sink supporting the
+bound to no embedder (ADR 0003 binds vector indexes only). `MemorySink` and `PgVectorSink`
+answer both modes from the Chunks they hold: cosine over the vectors, BM25 over the text, so a
+project code or a rare name is found even when semantic search ranks it badly. The pgvector
+Sink keeps each Chunk's words in a generated `tsvector` column (configuration `simple`) with a
+GIN index, and ranks the matches by BM25 in SQL. With no Sink supporting the
 requested mode the Retriever raises `SearchUnavailableError`; the server's search page shows
 that, or an `EmbedderMismatchError`, on the page instead of failing the request.
 
@@ -422,7 +424,7 @@ Pipeline offers `run_sync()`, `retry_sync()`, `runs_sync()`, `events_sync()`, `r
 | `RecordAware` | `replace_record(record, chunks)`: a Sink that wants the whole Record, not only its Chunks, because it keeps what the Record's metadata links it to (ADR 0011). The Pipeline writes a Record to it this way; removal is still `replace(key, [])`. | `Neo4jSink`: `(:Chunk)-[:PART_OF]->(:Record)`, and from the Record `ABOUT` each `:Country`, `FROM_PROJECT` each `:Project`, `ON_TOPIC` each `:Topic` and `VOLUME_OF` its `:Report`, read from `Record.metadata` (`countries`, `project_ids`, `topics`, `report_number`). Those nodes are shared, so the Documents of one Report meet at it; one no Record links to any more is deleted. An Indicator's Record (`metadata["indicator"]`) `DESCRIBES` its `:Indicator`, and, given a `MentionFinder`, any Record `MENTIONS` each `:Indicator` its Chunks name (ADR 0012) |
 | `Inspectable` | `chunks(key)`: a Sink that can list the Chunks it holds for one Record, in ordinal order, for the Record inspector (ADR 0013). | `MemorySink`; `PgVectorSink`; `Neo4jSink` (filter fields read from the Record node) |
 | `Searchable` | `search(vector, k, filters, embedder=…)`: a Sink that can answer vector queries, filtered, from the embedder it is bound to. | `MemorySink`; `PgVectorSink` (filters and ranks in one SQL query, HNSW index with iterative scans) |
-| `KeywordSearchable` | `search_text(query, k, filters)`: a Sink that can answer text queries by exact words, filtered, ranked best first; no embedder involved. A query no Chunk matches returns no hits. | `MemorySink`: Okapi BM25 (k1=1.2, b=0.75) over the Chunks it holds, its statistics worked out over the filter-kept candidates; words are `\w+` lowercased, with no stemming, so codes and rare names match as written |
+| `KeywordSearchable` | `search_text(query, k, filters)`: a Sink that can answer text queries by exact words, filtered, ranked best first; no embedder involved. A query no Chunk matches returns no hits. | `MemorySink`: Okapi BM25 (k1=1.2, b=0.75) over the Chunks it holds, its statistics worked out over the filter-kept candidates; words are `\w+` lowercased, with no stemming, so codes and rare names match as written; `PgVectorSink`: the same BM25 in SQL over a generated `tsvector` column (Postgres' `simple` configuration) with a GIN index |
 | `Explorable` | `neighbourhood(key)`: a Sink that can show what one Record links to, for the graph view. | `Neo4jSink` |
 | `MentionFinder` | `find(text)` → the codes of the Indicators the text mentions. A graph Sink asks it about each Chunk (ADR 0012). | `IndicatorNameMatcher`: reads the Indicators' names from a Connector (the WDI one) when it opens, then matches each full name or code, ignoring case and line breaks, the longest name winning |
 | `Observer` | `notify(event)`: hears every event of a run, in order. | `RunReport`; the CLI's progress display |

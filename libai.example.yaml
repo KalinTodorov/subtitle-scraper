@@ -79,7 +79,7 @@ sinks:
 # How search retrieves: the Retriever, separate from the ingestion Pipeline. Optional —
 # leave it out for the defaults below. The mode is chosen per search (`libai search --mode
 # semantic|keyword|hybrid`); without one it is hybrid when a Sink searches by keyword (the
-# memory Sink does), semantic otherwise. Hybrid asks each mode for its candidates (at least
+# memory and pgvector Sinks do), semantic otherwise. Hybrid asks each mode for its candidates (at least
 # the k asked for) and fuses the two lists by rank (Reciprocal Rank Fusion) with rrf_k.
 # A reranker re-scores the top rerank_candidates Chunks of any mode, reading the query and
 # each Chunk together, and returns its best k (cross_encoder needs
