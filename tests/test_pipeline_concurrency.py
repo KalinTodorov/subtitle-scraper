@@ -21,6 +21,7 @@ from libai.core import (
     Record,
     RecordKey,
     SearchHit,
+    SearchMode,
     StageError,
 )
 from libai.embedders.fake import FakeEmbedder, FakeEmbedderConfig
@@ -108,9 +109,11 @@ async def run_and_search(concurrency: int) -> tuple[tuple[object, ...], list[lis
             assert len(CallCountingEmbedder.calls) < report.ingested
         # The same vectors give the same scores. Ties come back in the order the
         # Records were written, which concurrency changes: hits are compared by Chunk.
+        # Semantic mode, because the vectors are what is compared: a hybrid score is
+        # rank-based, so a tie's write order would change it.
         hits = [
             sorted(
-                await pipeline.search(query, k=1000),
+                await pipeline.search(query, k=1000, mode=SearchMode.SEMANTIC),
                 key=lambda hit: (str(hit.chunk.key), hit.chunk.ordinal),
             )
             for query in QUERIES

@@ -26,7 +26,7 @@ from libai.core import (
 from libai.embedders.fake import FakeEmbedder, FakeEmbedderConfig
 from libai.extractors.text import TextExtractor, TextExtractorConfig
 from libai.pipeline import Pipeline
-from libai.retrieval import Retriever, SearchUnavailableError
+from libai.retrieval import RetrievalConfig, Retriever, SearchUnavailableError
 from libai.sinks.memory import MemorySink, MemorySinkConfig
 from libai.state.memory import MemoryStateStore, MemoryStateStoreConfig
 
@@ -99,6 +99,54 @@ class NoEmbedding:
 
     async def embed_query(self, text: str) -> Sequence[float]:
         raise AssertionError("keyword search must not embed the query")
+
+
+class Spy:
+    """A Sink that searches by vector and by keyword over `inner`, noting what it was asked."""
+
+    def __init__(self, inner: MemorySink) -> None:
+        self.inner = inner
+        self.asked: list[tuple[str, int, SearchFilters | None]] = []
+
+    async def replace(self, key: RecordKey, chunks: Sequence[EmbeddedChunk]) -> None:
+        await self.inner.replace(key, chunks)
+
+    async def search(
+        self,
+        vector: Sequence[float],
+        k: int,
+        filters: SearchFilters | None = None,
+        *,
+        embedder: EmbedderIdentity,
+    ) -> Sequence[SearchHit]:
+        self.asked.append(("semantic", k, filters))
+        return await self.inner.search(vector, k, filters, embedder=embedder)
+
+    async def search_text(
+        self, query: str, k: int, filters: SearchFilters | None = None
+    ) -> Sequence[SearchHit]:
+        self.asked.append(("keyword", k, filters))
+        return await self.inner.search_text(query, k, filters)
+
+
+class VectorOnly:
+    """A Sink that searches by vector only, as a vector index without a keyword index."""
+
+    def __init__(self, inner: MemorySink) -> None:
+        self.inner = inner
+
+    async def replace(self, key: RecordKey, chunks: Sequence[EmbeddedChunk]) -> None:
+        await self.inner.replace(key, chunks)
+
+    async def search(
+        self,
+        vector: Sequence[float],
+        k: int,
+        filters: SearchFilters | None = None,
+        *,
+        embedder: EmbedderIdentity,
+    ) -> Sequence[SearchHit]:
+        return await self.inner.search(vector, k, filters, embedder=embedder)
 
 
 #: A project code in one Chunk; the query's other words are common to the rest.
@@ -283,3 +331,128 @@ def test_an_unknown_retrieval_setting_is_rejected(tmp_path: Path) -> None:
 
     with pytest.raises(ConfigError, match="retrieval"):
         build_pipeline(config)
+
+
+# -- hybrid retrieval (Reciprocal Rank Fusion) -------------------------------
+
+
+async def test_hybrid_mode_ranks_the_exact_term_and_the_shared_words_together() -> None:
+    embedder = FakeEmbedder(FakeEmbedderConfig())
+    sink = MemorySink(MemorySinkConfig())
+    async with embedder, sink:
+        await fill(sink, embedder, GRANT_TEXTS)
+        retriever = Retriever(embedder=embedder, sinks=[sink])
+        semantic = await retriever.search(GRANT_QUERY, k=2, mode=SearchMode.SEMANTIC)
+        hybrid = await retriever.search(GRANT_QUERY, k=3, mode=SearchMode.HYBRID)
+
+    found = [hit.chunk.key.source_id for hit in hybrid]
+    assert "grant" in found, "keyword search brings in the exact code"
+    assert semantic[0].chunk.key.source_id in found, "semantic search's best stays in"
+    assert len(found) == len(set(found)) == 3
+
+
+async def test_hybrid_is_the_default_when_a_sink_searches_by_keyword() -> None:
+    embedder = FakeEmbedder(FakeEmbedderConfig())
+    sink = MemorySink(MemorySinkConfig())
+    async with embedder, sink:
+        await fill(sink, embedder, GRANT_TEXTS)
+        retriever = Retriever(embedder=embedder, sinks=[sink])
+        default = await retriever.search(GRANT_QUERY, k=6)
+        hybrid = await retriever.search(GRANT_QUERY, k=6, mode=SearchMode.HYBRID)
+
+    assert retriever.default_mode is SearchMode.HYBRID
+    assert default == hybrid
+
+
+async def test_semantic_is_the_default_without_a_keyword_sink() -> None:
+    embedder = FakeEmbedder(FakeEmbedderConfig())
+    inner = MemorySink(MemorySinkConfig())
+    async with embedder, inner:
+        await fill(inner, embedder, TEXTS)
+        retriever = Retriever(embedder=embedder, sinks=[VectorOnly(inner)])
+        hits = await retriever.search("rural roads", k=5)
+
+    assert retriever.default_mode is SearchMode.SEMANTIC
+    assert [hit.chunk.key.source_id for hit in hits] == ["roads", "rice"]
+
+
+async def test_hybrid_mode_without_a_keyword_sink_says_it_cannot_search() -> None:
+    embedder = FakeEmbedder(FakeEmbedderConfig())
+    inner = MemorySink(MemorySinkConfig())
+    async with embedder, inner:
+        retriever = Retriever(embedder=embedder, sinks=[VectorOnly(inner)])
+
+        with pytest.raises(SearchUnavailableError, match="keyword"):
+            await retriever.search("rural roads", mode=SearchMode.HYBRID)
+
+
+async def test_hybrid_asks_each_mode_for_its_configured_candidates_with_the_filters() -> None:
+    embedder = FakeEmbedder(FakeEmbedderConfig())
+    spy = Spy(MemorySink(MemorySinkConfig()))
+    filters = SearchFilters(sources=["docs"])
+    async with embedder, spy.inner:
+        await fill(spy.inner, embedder, GRANT_TEXTS)
+        retriever = Retriever(
+            embedder=embedder,
+            sinks=[spy],
+            config=RetrievalConfig(semantic_candidates=4, keyword_candidates=3),
+        )
+        hits = await retriever.search(GRANT_QUERY, k=2, filters=filters, mode=SearchMode.HYBRID)
+
+    assert sorted(spy.asked) == [("keyword", 3, filters), ("semantic", 4, filters)]
+    assert len(hits) == 2, "k limits the fused list"
+
+
+async def test_hybrid_asks_for_at_least_k_candidates_from_each_mode() -> None:
+    embedder = FakeEmbedder(FakeEmbedderConfig())
+    spy = Spy(MemorySink(MemorySinkConfig()))
+    async with embedder, spy.inner:
+        retriever = Retriever(
+            embedder=embedder,
+            sinks=[spy],
+            config=RetrievalConfig(semantic_candidates=4, keyword_candidates=3),
+        )
+        await retriever.search(GRANT_QUERY, k=10, mode=SearchMode.HYBRID)
+
+    assert sorted(spy.asked) == [("keyword", 10, None), ("semantic", 10, None)]
+
+
+async def test_the_fusion_constant_comes_from_the_config() -> None:
+    embedder = FakeEmbedder(FakeEmbedderConfig())
+    sink = MemorySink(MemorySinkConfig())
+    async with embedder, sink:
+        await fill(sink, embedder, {"roads": "Rural roads cut travel time."})
+        retriever = Retriever(embedder=embedder, sinks=[sink], config=RetrievalConfig(rrf_k=10))
+        [hit] = await retriever.search("rural roads", k=5, mode=SearchMode.HYBRID)
+
+    assert hit.score == pytest.approx(2 / 11), "first in both lists: 1/(10+1) twice"
+
+
+def test_candidate_counts_and_the_fusion_constant_come_from_yaml(tmp_path: Path) -> None:
+    retrieval = {"semantic_candidates": 30, "keyword_candidates": 15, "rrf_k": 40}
+    pipeline = build_pipeline({**search_config(tmp_path / "index.json"), "retrieval": retrieval})
+
+    assert isinstance(pipeline.retriever, Retriever)
+    assert pipeline.retriever.config == RetrievalConfig(**retrieval)
+
+
+@pytest.mark.parametrize(
+    "retrieval",
+    [{"semantic_candidates": 0}, {"keyword_candidates": -1}, {"rrf_k": -1}],
+)
+def test_impossible_retrieval_settings_are_rejected(
+    tmp_path: Path, retrieval: dict[str, int]
+) -> None:
+    with pytest.raises(ConfigError, match="retrieval"):
+        build_pipeline({**search_config(tmp_path / "index.json"), "retrieval": retrieval})
+
+
+def test_pipeline_search_defaults_to_hybrid_over_a_keyword_sink(tmp_path: Path) -> None:
+    pipeline = build_pipeline(search_config(tmp_path / "index.json"))
+    pipeline.run_sync()
+
+    default = pipeline.search_sync("boro rice harvest", k=3)
+    hybrid = pipeline.search_sync("boro rice harvest", k=3, mode=SearchMode.HYBRID)
+
+    assert default == hybrid
+    assert default[0].chunk.key.source_id == "rice.txt"

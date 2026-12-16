@@ -62,9 +62,21 @@ the same version with `uv version X.Y.Z`, commit, then tag `vX.Y.Z` and push the
   `libai`; `search(..., mode=...)` and `libai search --mode keyword` choose it. Keyword search
   reads only the Chunks' text, needs no embedder, and returns no hits for a query no Chunk
   matches; the default mode stays semantic.
+- Hybrid retrieval: `SearchMode.HYBRID` (`libai search --mode hybrid`) runs semantic and
+  keyword search and fuses their candidate lists by rank with Reciprocal Rank Fusion
+  (`reciprocal_rank_fusion` in `libai.retrieval`), so one query finds both the Chunk that uses
+  the exact term and the Chunk that paraphrases it. Raw scores are never compared; a Chunk
+  found by both modes appears once, scored by its fused RRF score. The `retrieval:` section
+  sets `semantic_candidates`, `keyword_candidates` (each at least `k`) and `rrf_k` (default
+  60); `Retriever` takes them as `config=RetrievalConfig(...)` (exported from `libai`).
 
 ### Changed
 
+- A search without a mode (`search(query)`, `libai search QUERY`, the server's search and
+  answer pages) is hybrid when a Sink searches by keyword (the memory Sink does), and semantic
+  otherwise (`Retriever.default_mode`). Hybrid hits carry RRF scores (around 0.03 at the top
+  with the default constant), not cosine similarities. Pass `mode=SearchMode.SEMANTIC` or
+  `--mode semantic` for the old ranking.
 - `Pipeline.search()` and `search_sync()` delegate to a Retriever instead of searching
   themselves, so the Pipeline no longer contains search logic and later retrieval features
   plug into the Retriever. `SearchUnavailableError` now lives in `libai.retrieval` (still

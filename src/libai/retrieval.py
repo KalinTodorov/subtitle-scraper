@@ -3,9 +3,10 @@
 The Retriever owns the search path the Pipeline used to. In semantic mode it
 embeds the query with the configured Embedder, then asks the first Searchable
 Sink for the nearest Chunks; in keyword mode it asks the first KeywordSearchable
-Sink for the Chunks whose words match, with no embedder involved. The Pipeline
-delegates its search helpers here, so later retrieval features (fusion,
-reranking) plug into the Retriever instead of growing the Pipeline.
+Sink for the Chunks whose words match, with no embedder involved; in hybrid mode
+it does both and fuses the two candidate lists by rank (Reciprocal Rank Fusion).
+The Pipeline delegates its search helpers here, so later retrieval features
+(reranking) plug into the Retriever instead of growing the Pipeline.
 
 Like the components it uses, the Retriever is an async context manager that
 opens its Embedder and Sinks. `search()` assumes they are already open (the
@@ -21,10 +22,14 @@ from contextlib import AsyncExitStack
 from types import TracebackType
 from typing import Self
 
+from pydantic import NonNegativeInt, PositiveInt
+
 from libai.core import (
+    Chunk,
     ComponentConfig,
     Embedder,
     KeywordSearchable,
+    RecordKey,
     Searchable,
     SearchFilters,
     SearchHit,
@@ -39,12 +44,39 @@ class SearchUnavailableError(RuntimeError):
 
 
 class RetrievalConfig(ComponentConfig):
-    """The `retrieval:` section of the YAML.
+    """The `retrieval:` section of the YAML: how hybrid search gathers and fuses.
 
-    Empty today: semantic search needs no settings. It is the seam the later
-    retrieval tickets join (candidate counts and the fusion constant, a
-    reranker), so an unknown key is an error rather than a silent typo.
+    Hybrid search asks semantic search for `semantic_candidates` Chunks and
+    keyword search for `keyword_candidates` (each at least the `k` asked for),
+    then fuses the two lists by rank with the constant `rrf_k`. 60 is the value
+    the RRF paper (Cormack et al., 2009) found robust. An unknown key is an
+    error rather than a silent typo.
     """
+
+    semantic_candidates: PositiveInt = 20
+    keyword_candidates: PositiveInt = 20
+    rrf_k: NonNegativeInt = 60
+
+
+def reciprocal_rank_fusion(rankings: Sequence[Sequence[SearchHit]], rrf_k: int) -> list[SearchHit]:
+    """Merge ranked candidate lists into one, by rank alone (Reciprocal Rank Fusion).
+
+    A Chunk at 1-based rank `r` in a list earns `1 / (rrf_k + r)` from it; its
+    fused score is the sum over the lists that hold it. Raw scores are ignored,
+    so a cosine similarity and a BM25 score need no normalising to be combined.
+    A Chunk found by several lists appears once (the same Record and ordinal is
+    the same Chunk). A larger `rrf_k` flattens the curve, so agreement between
+    lists counts for more than one list's top rank. Ties keep first-seen order.
+    """
+    scores: dict[tuple[RecordKey, int], float] = {}
+    chunks: dict[tuple[RecordKey, int], Chunk] = {}
+    for ranking in rankings:
+        for rank, hit in enumerate(ranking, start=1):
+            identity = (hit.chunk.key, hit.chunk.ordinal)
+            chunks.setdefault(identity, hit.chunk)
+            scores[identity] = scores.get(identity, 0.0) + 1.0 / (rrf_k + rank)
+    ordered = sorted(scores, key=lambda identity: scores[identity], reverse=True)
+    return [SearchHit(chunk=chunks[identity], score=scores[identity]) for identity in ordered]
 
 
 class Retriever:
@@ -62,9 +94,16 @@ class Retriever:
     build over other components owns them: open it, or open them, before search.
     """
 
-    def __init__(self, *, embedder: Embedder, sinks: Sequence[Sink]) -> None:
+    def __init__(
+        self,
+        *,
+        embedder: Embedder,
+        sinks: Sequence[Sink],
+        config: RetrievalConfig | None = None,
+    ) -> None:
         self.embedder = embedder
         self.sinks = tuple(sinks)
+        self.config = config if config is not None else RetrievalConfig()
         self._stack: AsyncExitStack | None = None
 
     # -- lifecycle ---------------------------------------------------------
@@ -87,26 +126,52 @@ class Retriever:
 
     # -- retrieval ---------------------------------------------------------
 
+    @property
+    def default_mode(self) -> SearchMode:
+        """Hybrid when a Sink can search by keyword, semantic otherwise."""
+        if any(isinstance(sink, KeywordSearchable) for sink in self.sinks):
+            return SearchMode.HYBRID
+        return SearchMode.SEMANTIC
+
     async def search(
         self,
         query: str,
         k: int = 5,
         filters: SearchFilters | None = None,
-        mode: SearchMode = SearchMode.SEMANTIC,
+        mode: SearchMode | None = None,
     ) -> Sequence[SearchHit]:
         """The `k` Chunks that best answer `query`, best first, among those `filters` keeps.
 
-        Semantic mode (the default) ranks by closeness to the query's embedding;
-        keyword mode ranks by the query's exact words (BM25), needing no Embedder.
+        Semantic mode ranks by closeness to the query's embedding; keyword mode
+        ranks by the query's exact words (BM25), needing no Embedder; hybrid mode
+        runs both and fuses their candidates by rank, so a hit's score is its
+        fused RRF score. Without a mode, the Retriever's `default_mode` answers.
         The Embedder and Sinks must be open: enter the Retriever, or open them
         yourself, as the Pipeline does before it delegates here.
         """
-        mode = SearchMode(mode)
+        mode = self.default_mode if mode is None else SearchMode(mode)
         if mode is SearchMode.KEYWORD:
             return await self._keyword_index().search_text(query, k, filters)
+        if mode is SearchMode.HYBRID:
+            return await self._hybrid(query, k, filters)
+        return await self._semantic(query, k, filters)
+
+    async def _semantic(
+        self, query: str, k: int, filters: SearchFilters | None
+    ) -> Sequence[SearchHit]:
         index = self._index()
         vector = await self.embedder.embed_query(query)
         return await index.search(vector, k, filters, embedder=self.embedder.identity)
+
+    async def _hybrid(
+        self, query: str, k: int, filters: SearchFilters | None
+    ) -> Sequence[SearchHit]:
+        keyword_index = self._keyword_index()  # fail before embedding if there is none
+        semantic, keyword = await asyncio.gather(
+            self._semantic(query, max(k, self.config.semantic_candidates), filters),
+            keyword_index.search_text(query, max(k, self.config.keyword_candidates), filters),
+        )
+        return reciprocal_rank_fusion([semantic, keyword], self.config.rrf_k)[:k]
 
     def _index(self) -> Searchable:
         for sink in self.sinks:
@@ -132,13 +197,13 @@ class Retriever:
         query: str,
         k: int = 5,
         filters: SearchFilters | None = None,
-        mode: SearchMode = SearchMode.SEMANTIC,
+        mode: SearchMode | None = None,
     ) -> Sequence[SearchHit]:
         """`search()` for callers without an event loop, opening the components for the call."""
         return asyncio.run(self._search_opened(query, k, filters, mode))
 
     async def _search_opened(
-        self, query: str, k: int, filters: SearchFilters | None, mode: SearchMode
+        self, query: str, k: int, filters: SearchFilters | None, mode: SearchMode | None
     ) -> Sequence[SearchHit]:
         async with self:
             return await self.search(query, k, filters, mode)

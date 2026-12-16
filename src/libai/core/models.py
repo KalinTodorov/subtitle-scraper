@@ -225,10 +225,11 @@ class SearchHit(Frozen):
 
 
 class SearchMode(StrEnum):
-    """How a Retriever answers a query: by meaning (vectors) or by exact words."""
+    """How a Retriever answers a query: by meaning (vectors), by exact words, or both fused."""
 
     SEMANTIC = "semantic"
     KEYWORD = "keyword"
+    HYBRID = "hybrid"  # both, merged by rank (Reciprocal Rank Fusion)
 
 
 class RecordStatus(StrEnum):

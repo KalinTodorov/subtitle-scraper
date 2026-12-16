@@ -38,7 +38,7 @@ from libai.core import (
 )
 from libai.pipeline import GraphUnavailableError, Pipeline
 from libai.report import RunReport
-from libai.retrieval import Retriever, SearchUnavailableError
+from libai.retrieval import RetrievalConfig, Retriever, SearchUnavailableError
 
 __all__ = [
     "Chunk",
@@ -64,6 +64,7 @@ __all__ = [
     "RecordRemoved",
     "RecordSkipped",
     "RecordState",
+    "RetrievalConfig",
     "Retriever",
     "RunFinished",
     "RunReport",

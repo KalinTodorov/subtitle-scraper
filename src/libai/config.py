@@ -274,8 +274,9 @@ class PipelineConfig(BaseModel):
     embedder: Spec
     sinks: list[Spec] = Field(min_length=1)
     state: Spec = Field(default_factory=lambda: {"type": "memory"})
-    #: How search retrieves (the Retriever). Optional: leaving it out keeps semantic
-    #: search. Its own keys are checked by RetrievalConfig when the Pipeline is built.
+    #: How search retrieves (the Retriever): hybrid candidate counts and the fusion
+    #: constant. Optional: leaving it out keeps the defaults. Its own keys are checked
+    #: by RetrievalConfig when the Pipeline is built.
     retrieval: Spec | None = None
     #: How libai_server answers questions (ADR 0005). Kept here so one file configures
     #: both, but the library never reads or builds it: the server does.
@@ -361,7 +362,7 @@ def build_pipeline(config: PipelineConfig | Mapping[str, Any] | Path) -> Pipelin
     pipeline_embedder = embedder if config.concurrency == 1 else BatchingEmbedder(embedder)
     sinks = [SINKS.create(spec) for spec in config.sinks]
     try:
-        RetrievalConfig.model_validate(config.retrieval or {})
+        retrieval = RetrievalConfig.model_validate(config.retrieval or {})
     except ValidationError as exc:
         raise ConfigError(f"retrieval: {exc}") from exc
     return Pipeline(
@@ -372,5 +373,5 @@ def build_pipeline(config: PipelineConfig | Mapping[str, Any] | Path) -> Pipelin
         sinks=sinks,
         state=STATE_STORES.create(config.state),
         concurrency=config.concurrency,
-        retriever=Retriever(embedder=pipeline_embedder, sinks=sinks),
+        retriever=Retriever(embedder=pipeline_embedder, sinks=sinks, config=retrieval),
     )

@@ -77,11 +77,15 @@ and the `mode` (`SearchMode`) chooses the path:
         │             (search(vector, k, filters, embedder=…))
         │
         │  keyword: no Embedder
-        └────────────▶ first Sink that is KeywordSearchable ─▶ ranked SearchHits
-                      (search_text(query, k, filters))
+        ├────────────▶ first Sink that is KeywordSearchable ─▶ ranked SearchHits
+        │             (search_text(query, k, filters))
+        │
+        │  hybrid: both at once, each for its candidates (at least k)
+        └────────────▶ semantic list + keyword list
+                         ─▶ reciprocal_rank_fusion(lists, rrf_k) ─▶ top k SearchHits
 ```
 
-In **semantic** mode (the default) the Retriever embeds the query with the configured
+In **semantic** mode the Retriever embeds the query with the configured
 **Embedder** and asks the first `Searchable` **Sink** for the nearest **Chunks** among those
 the `SearchFilters` keep: any of several Sources, countries, languages or document types, and
 a date range. In **keyword** mode it asks the first `KeywordSearchable` Sink for the Chunks
@@ -92,15 +96,27 @@ rare name is found even when semantic search ranks it badly. With no Sink suppor
 requested mode the Retriever raises `SearchUnavailableError`; the server's search page shows
 that, or an `EmbedderMismatchError`, on the page instead of failing the request.
 
+In **hybrid** mode the Retriever runs both searches concurrently — semantic for
+`semantic_candidates` Chunks, keyword for `keyword_candidates`, each at least `k` — and fuses
+the two lists with **Reciprocal Rank Fusion**: a Chunk at 1-based rank `r` in a list earns
+`1 / (rrf_k + r)`, summed over the lists that hold it, and the top `k` fused hits are returned
+with that sum as their score. Fusion reads ranks only, never raw scores, so a cosine
+similarity and a BM25 score need no normalising. A Chunk found by both modes (the same
+`RecordKey` and ordinal) appears once and keeps its Position. A larger `rrf_k` flattens the
+curve, so agreement between the lists outweighs one list's top rank; 60 is the paper's value.
+Without a `mode`, the Retriever's `default_mode` decides: hybrid when a Sink is
+`KeywordSearchable`, semantic otherwise, so a Pipeline whose only index is a vector index
+searches as before.
+
 `Pipeline.search(query, k, filters, mode)` and `search_sync()` still work exactly as before,
 but now delegate: the Pipeline opens its components and hands the query to its Retriever.
 `build_pipeline()` builds that Retriever from the same Embedder and Sinks (the batched
 Embedder when `concurrency > 1`), reading the optional `retrieval:` section. A Pipeline built
 directly, without a Retriever, searches through a default one over its current Embedder and
 Sinks. Either way the search logic lives in the Retriever, so the later retrieval tickets
-(hybrid fusion, reranking) plug into it instead of growing the Pipeline. The `retrieval:`
-section is empty today — the mode is chosen per search, not in the file — and is the seam
-those settings join; an unknown key is a `ConfigError`.
+(reranking) plug into it instead of growing the Pipeline. The `retrieval:` section holds the
+hybrid settings — the mode is chosen per search, not in the file — and an unknown key is a
+`ConfigError`.
 
 Like the components it uses, the Retriever is an async context manager that opens its Embedder and
 Sinks; `search()` assumes they are open (the Pipeline opens its own), and `search_sync()` opens them
@@ -360,7 +376,7 @@ an earlier stage produced.
 | `Content` / `Section` / `Position` | Extraction output: ordered sections, each with a **Position** (character offsets, page or row; a Chunk that runs across pages adds `page_end`, its last page). `Content.content_hash()` gives the **Content Hash**. |
 | `Chunk` | A retrieval-sized piece of text, with its `RecordKey`, ordinal and Position, so every search hit traces back to where it came from. |
 | `FilterFields`, `SearchFilters` | What a Chunk can be filtered by, copied from its Record; what a search keeps (ADR 0010). |
-| `SearchMode` | How the Retriever ranks: `semantic` (nearest vectors, the default) or `keyword` (the query's exact words, BM25). |
+| `SearchMode` | How the Retriever ranks: `semantic` (nearest vectors), `keyword` (the query's exact words, BM25) or `hybrid` (both, fused by rank with RRF; the default when a Sink is KeywordSearchable). |
 | `EmbeddedChunk`, `SearchHit`, `EmbedderIdentity`, `RecordState` | Vectors on their way to Sinks, with the identity of the embedder that made them; search results; what produced a vector (ADR 0003); and what the StateStore remembers (ADR 0004). |
 
 ### Protocols (`core/protocols.py`)
@@ -415,7 +431,7 @@ chunker: {type: router, routes: {text/csv: {type: whole}}, default: {type: recur
 embedder: {type: fake}
 sinks: [{type: memory, path: .libai/index.json}]
 state: {type: sqlite, path: .libai/state.db}   # or {type: postgres, dsn: "${PG_DSN}"}
-# retrieval: {}   # optional: the Retriever's settings (semantic search needs none yet)
+# retrieval: {semantic_candidates: 20, keyword_candidates: 20, rrf_k: 60}   # optional: hybrid search
 ```
 
 The StateStore and the Sinks must persist together. If the state survives a run but a Sink
@@ -453,10 +469,11 @@ The `neo4j` Sink takes an optional `mentions` section, built from its own `Regis
 `IndicatorNameMatcher` that reads the Indicators' names from a WDI Connector of its own.
 
 An optional `retrieval:` section configures the Retriever. `build_pipeline()` validates it
-against `RetrievalConfig` (empty today, so `retrieval: {}` is the whole of it) and builds the
-Retriever from the same Embedder and Sinks the Pipeline gets; leaving the section out keeps
-semantic search. The mode is chosen per search (`search(..., mode=SearchMode.KEYWORD)`,
-`libai search --mode keyword`), not in the file. An unknown key is a `ConfigError`, so a typo
+against `RetrievalConfig` — `semantic_candidates` and `keyword_candidates` (positive, default
+20: how many Chunks hybrid search asks each mode for, at least `k`) and `rrf_k` (non-negative,
+default 60: the fusion constant) — and builds the Retriever from the same Embedder and Sinks
+the Pipeline gets; leaving the section out keeps the defaults. The mode is chosen per search
+(`search(..., mode=SearchMode.HYBRID)`, `libai search --mode hybrid`), not in the file. An unknown key is a `ConfigError`, so a typo
 is caught rather than ignored.
 
 An `answerer:` section configures the server's Answerer. `PipelineConfig` keeps it so that one

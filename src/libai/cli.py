@@ -110,8 +110,8 @@ def _parser() -> argparse.ArgumentParser:
     search.add_argument(
         "--mode",
         choices=[mode.value for mode in SearchMode],
-        default=SearchMode.SEMANTIC.value,
-        help="rank by meaning (semantic, the default) or by exact words (keyword)",
+        help="rank by meaning (semantic), by exact words (keyword), or both fused by rank"
+        " (hybrid); default: hybrid when a Sink searches by keyword, semantic otherwise",
     )
     return parser
 
@@ -161,7 +161,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"{report.run_id}  {started}  {_outcome(report)}  {_counts(report)}")
         return 0
 
-    hits = pipeline.search_sync(args.query, k=args.k, mode=SearchMode(args.mode))
+    hits = pipeline.search_sync(
+        args.query, k=args.k, mode=SearchMode(args.mode) if args.mode else None
+    )
     if not hits:
         print("No results. Has anything been ingested?")
     for rank, hit in enumerate(hits, start=1):

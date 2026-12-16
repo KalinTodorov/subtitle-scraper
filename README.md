@@ -13,6 +13,7 @@ uv run libai retry RUN_ID  # only that run's Failed Records again; safe to repea
 uv run libai runs       # past Ingestion Runs, oldest first
 uv run libai search "travel time to the health post"
 uv run libai search --mode keyword "boro harvest"   # exact words (BM25), no embedder
+uv run libai search --mode semantic "boro harvest"  # by meaning only
 ```
 
 ## World Bank Documents & Reports
@@ -166,9 +167,23 @@ project code or a rare name finds its Chunk even when semantic search ranks it b
 memory Sink answers both modes from what it holds; keyword search reads only the Chunks' text
 and needs no embedder. Words match case-insensitively as written (no stemming), a Chunk
 holding none of the query's words is not a hit, and the same `SearchFilters` narrow both
-modes. The default mode stays `semantic`; the library call is
-`search(query, k, filters, mode=SearchMode.KEYWORD)` (`SearchMode` and the optional
-`KeywordSearchable` Sink Protocol are exported from `libai`).
+modes. The library call is `search(query, k, filters, mode=SearchMode.KEYWORD)`
+(`SearchMode` and the optional `KeywordSearchable` Sink Protocol are exported from `libai`).
+
+## Hybrid search
+
+`libai search --mode hybrid "rural electrification P166238"` runs both searches and fuses
+their candidates by rank (Reciprocal Rank Fusion): a Chunk at rank `r` in a list earns
+`1 / (rrf_k + r)`, summed over the lists that hold it. So one query finds the Chunk with the
+exact project code (which keyword search ranks well) and the Chunk that says "villages were
+connected to the power grid" (which only semantic search finds), and a Chunk both find
+appears once. Only ranks count, so cosine and BM25 scores need no normalising. Hybrid is the
+default whenever a Sink searches by keyword; otherwise the default is semantic. The
+`retrieval:` section tunes it:
+
+```yaml
+retrieval: {semantic_candidates: 20, keyword_candidates: 20, rrf_k: 60}
+```
 
 ## Retrieval evaluation
 

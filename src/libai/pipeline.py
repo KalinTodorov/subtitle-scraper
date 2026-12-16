@@ -529,7 +529,7 @@ class Pipeline:
         query: str,
         k: int = 5,
         filters: SearchFilters | None = None,
-        mode: SearchMode = SearchMode.SEMANTIC,
+        mode: SearchMode | None = None,
     ) -> Sequence[SearchHit]:
         """The `k` Chunks that best answer `query`, best first, among those `filters` keeps.
 
@@ -537,6 +537,8 @@ class Pipeline:
         without one, a default over this Pipeline's current Embedder and Sinks.
         The Pipeline opens its own components for the call; the Retriever searches.
         A Retriever injected over other components must already have them open.
+        Without a `mode`, the Retriever chooses: hybrid when a Sink searches by
+        keyword, semantic otherwise.
         """
         retriever = (
             self.retriever
@@ -583,7 +585,7 @@ class Pipeline:
         query: str,
         k: int = 5,
         filters: SearchFilters | None = None,
-        mode: SearchMode = SearchMode.SEMANTIC,
+        mode: SearchMode | None = None,
     ) -> Sequence[SearchHit]:
         """`search()` for callers without an event loop."""
         return asyncio.run(self.search(query, k, filters, mode))

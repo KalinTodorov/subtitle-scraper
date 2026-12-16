@@ -98,16 +98,48 @@ def test_search_mode_keyword_ranks_the_exact_term_first(
     assert "P174921" in lines[1]
 
 
-def test_search_without_a_mode_stays_semantic(
+def test_search_mode_semantic_prefers_the_shared_words(
     keyword_config: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert main(["ingest", "--config", str(keyword_config)]) == 0
     capsys.readouterr()
 
-    assert main(["search", "--config", str(keyword_config), GRANT_QUERY]) == 0
+    assert main(["search", "--config", str(keyword_config), "--mode", "semantic", GRANT_QUERY]) == 0
 
     lines = capsys.readouterr().out.splitlines()
     assert "grants:grant.txt" not in lines[0], "semantic search prefers the shared words"
+
+
+def test_search_mode_hybrid_finds_the_exact_term_among_the_shared_words(
+    keyword_config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["ingest", "--config", str(keyword_config)]) == 0
+    capsys.readouterr()
+
+    assert (
+        main(
+            ["search", "--config", str(keyword_config), "--mode", "hybrid", "-k", "3", GRANT_QUERY]
+        )
+        == 0
+    )
+
+    hits = [line for line in capsys.readouterr().out.splitlines() if line[:1].isdigit()]
+    assert len(hits) == 3
+    assert any("grants:grant.txt" in line for line in hits), "keyword search brought it in"
+    assert all("chars " in line for line in hits), "every fused hit keeps its Position"
+
+
+def test_search_without_a_mode_is_hybrid_when_keyword_search_is_configured(
+    keyword_config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["ingest", "--config", str(keyword_config)]) == 0
+    capsys.readouterr()
+
+    assert main(["search", "--config", str(keyword_config), "--mode", "hybrid", GRANT_QUERY]) == 0
+    hybrid = capsys.readouterr().out
+    assert main(["search", "--config", str(keyword_config), GRANT_QUERY]) == 0
+
+    assert capsys.readouterr().out == hybrid
 
 
 def test_keyword_search_with_no_matching_word_says_no_results(
