@@ -167,9 +167,9 @@ project code or a rare name finds its Chunk even when semantic search ranks it b
 memory and pgvector Sinks answer both modes from what they hold; keyword search reads only the
 Chunks' text and needs no embedder. The pgvector Sink uses Postgres full-text search (a
 generated `tsvector` column with a GIN index, configuration `simple`) and ranks by BM25 in SQL,
-so hybrid search runs against one database. Words match case-insensitively as written (no stemming), a Chunk
-holding none of the query's words is not a hit, and the same `SearchFilters` narrow both
-modes. The library call is `search(query, k, filters, mode=SearchMode.KEYWORD)`
+so hybrid search runs against one database. Words match case-insensitively as written (no
+stemming), a Chunk holding none of the query's words is not a hit, and the same
+`SearchFilters` narrow both modes. The library call is `search(query, k, filters, mode=SearchMode.KEYWORD)`
 (`SearchMode` and the optional `KeywordSearchable` Sink Protocol are exported from `libai`).
 
 ## Hybrid search

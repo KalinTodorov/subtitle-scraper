@@ -73,7 +73,8 @@ the same version with `uv version X.Y.Z`, commit, then tag `vX.Y.Z` and push the
   `tsvector` column (configuration `simple`: lowercased, no stemming, no stop words, for
   Documents in any language) with a GIN index, ranked by BM25 in SQL over the Chunks the
   filters keep. Hybrid search, filters included, runs against one database. A table made
-  before this change gains the columns and index when the Sink opens.
+  before this change gains the columns and index when the Sink opens; that first open
+  rewrites the table under an exclusive lock.
 - Reranking: a `Reranker` Protocol (`rerank(query, hits, k)`, exported from `libai`),
   checked by `RerankerContract`: it returns only hits it was given, at most `k`, best first.
   A deterministic `fake` Reranker (query-word overlap) for tests, and a `cross_encoder`
@@ -87,10 +88,10 @@ the same version with `uv version X.Y.Z`, commit, then tag `vX.Y.Z` and push the
 ### Changed
 
 - A search without a mode (`search(query)`, `libai search QUERY`, the server's search and
-  answer pages) is hybrid when a Sink searches by keyword (the memory and pgvector Sinks do), and semantic
-  otherwise (`Retriever.default_mode`). Hybrid hits carry RRF scores (around 0.03 at the top
-  with the default constant), not cosine similarities. Pass `mode=SearchMode.SEMANTIC` or
-  `--mode semantic` for the old ranking.
+  answer pages) is hybrid when a Sink searches by keyword (the memory and pgvector Sinks
+  do), and semantic otherwise (`Retriever.default_mode`). Hybrid hits carry RRF scores
+  (around 0.03 at the top with the default constant), not cosine similarities. Pass
+  `mode=SearchMode.SEMANTIC` or `--mode semantic` for the old ranking.
 - `Pipeline.search()` and `search_sync()` delegate to a Retriever instead of searching
   themselves, so the Pipeline no longer contains search logic and later retrieval features
   plug into the Retriever. `SearchUnavailableError` now lives in `libai.retrieval` (still

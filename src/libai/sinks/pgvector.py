@@ -11,8 +11,10 @@ Keyword search (`search_text`) reads the same rows. Postgres keeps each
 Chunk's words in a generated `tsvector` column, so `replace` can never leave
 stale keyword matches behind, and a GIN index finds the Chunks holding a query
 word. They are ranked by BM25 in SQL, with the in-memory Sink's formula and
-statistics worked out over the Chunks the filters keep, because Postgres' own
-`ts_rank` knows nothing of how rare a word is. The text search configuration is
+its statistics worked out over the Chunks the filters keep, because Postgres'
+own `ts_rank` knows nothing of how rare a word is. Postgres splits words its own
+way, though: `covid-19` is three words (`covid-19`, `covid`, `19`) where the
+in-memory Sink sees two, so scores differ on such text. The text search configuration is
 `simple`: lowercased words, no stemming and no stop words, whatever the
 Document's language (see the learning log, ticket 33).
 
@@ -76,9 +78,15 @@ CREATE TABLE IF NOT EXISTS libai_indexes (  -- which embedder each table is boun
     dimensions integer NOT NULL
 );
 -- How many words a tsvector holds, repeats counted: BM25's Chunk length.
-CREATE OR REPLACE FUNCTION libai_word_count(tsvector) RETURNS integer
-LANGUAGE sql IMMUTABLE PARALLEL SAFE
-AS $$ SELECT coalesce(sum(cardinality(positions)), 0)::integer FROM unnest($1) $$;
+-- Created once and never replaced: generated columns that call it are not
+-- worked out again, so a new body would need a new name.
+DO $$ BEGIN
+    IF to_regprocedure('libai_word_count(tsvector)') IS NULL THEN
+        CREATE FUNCTION libai_word_count(tsvector) RETURNS integer
+        LANGUAGE sql IMMUTABLE PARALLEL SAFE
+        AS 'SELECT coalesce(sum(cardinality(positions)), 0)::integer FROM unnest($1)';
+    END IF;
+END $$;
 """
 
 _BIND = """
@@ -111,7 +119,8 @@ _HNSW = "CREATE INDEX IF NOT EXISTS {hnsw} ON {table} USING hnsw (embedding vect
 
 #: Keyword search's columns, generated from `text` so they always agree with it.
 #: Added this way, not in the CREATE TABLE, so that a table made before keyword
-#: search existed gets them too.
+#: search existed gets them too. For such a table, adding them rewrites it under
+#: an exclusive lock: the first open after upgrading waits for that.
 _KEYWORD_COLUMNS = """
 ALTER TABLE {table}
     ADD COLUMN IF NOT EXISTS terms tsvector
@@ -148,20 +157,20 @@ LIMIT %(k)s
 _BM25_K1 = 1.2
 _BM25_B = 0.75
 
-# BM25 in one query. `terms` are the query's words, parsed as the Chunks' are.
+# BM25 in one query. `query_words` are the query's words, parsed as the Chunks' are.
 # `matching` joins them into an OR query the GIN index can answer, each lexeme
 # quoted for tsquery so that none is parsed again. `corpus` counts the Chunks
 # the filters keep and their average length; `occurrences` is each query word
 # in each matching Chunk, with how often it appears there.
 _SEARCH_TEXT = r"""
-WITH terms AS (
+WITH query_words AS (
     SELECT lexeme FROM unnest(to_tsvector('simple', %(text)s))
 ),
 matching AS (
     SELECT string_agg(
         '''' || replace(replace(lexeme, '\', '\\'), '''', '''''') || '''', ' | '
     )::tsquery AS query
-    FROM terms
+    FROM query_words
 ),
 corpus AS (
     SELECT count(*)::float8 AS size, avg(words)::float8 AS average_length
@@ -171,7 +180,7 @@ occurrences AS (
     SELECT source, source_id, ordinal, words, o.lexeme,
            cardinality(o.positions)::float8 AS frequency
     FROM {table}, matching, LATERAL unnest(terms) AS o
-    WHERE terms @@ matching.query AND {where} AND o.lexeme IN (SELECT lexeme FROM terms)
+    WHERE terms @@ matching.query AND {where} AND o.lexeme IN (SELECT lexeme FROM query_words)
 ),
 document_frequency AS (
     SELECT lexeme, count(*)::float8 AS df FROM occurrences GROUP BY lexeme
