@@ -1,10 +1,11 @@
 """Retrieval: a query becomes ranked SearchHits, apart from ingestion.
 
-The Retriever owns the search path the Pipeline used to: embed the query with
-the configured Embedder, then ask the first Searchable Sink for the nearest
-Chunks. The Pipeline delegates its search helpers here, so later retrieval
-features (keyword search, fusion, reranking) plug into the Retriever instead of
-growing the Pipeline.
+The Retriever owns the search path the Pipeline used to. In semantic mode it
+embeds the query with the configured Embedder, then asks the first Searchable
+Sink for the nearest Chunks; in keyword mode it asks the first KeywordSearchable
+Sink for the Chunks whose words match, with no embedder involved. The Pipeline
+delegates its search helpers here, so later retrieval features (fusion,
+reranking) plug into the Retriever instead of growing the Pipeline.
 
 Like the components it uses, the Retriever is an async context manager that
 opens its Embedder and Sinks. `search()` assumes they are already open (the
@@ -23,16 +24,18 @@ from typing import Self
 from libai.core import (
     ComponentConfig,
     Embedder,
+    KeywordSearchable,
     Searchable,
     SearchFilters,
     SearchHit,
+    SearchMode,
     Sink,
     open_components,
 )
 
 
 class SearchUnavailableError(RuntimeError):
-    """This Retriever cannot search: none of its Sinks is Searchable (a vector index)."""
+    """This Retriever cannot search in the requested mode: no configured Sink supports it."""
 
 
 class RetrievalConfig(ComponentConfig):
@@ -45,7 +48,8 @@ class RetrievalConfig(ComponentConfig):
 
 
 class Retriever:
-    """Turns a query into ranked SearchHits with an Embedder and a Searchable Sink.
+    """Turns a query into ranked SearchHits: by meaning with an Embedder and a
+    Searchable Sink, or by exact words with a KeywordSearchable Sink.
 
     Use it as `async with retriever:` to keep its components open across several
     searches. `search()` also works on components the caller has already opened;
@@ -84,13 +88,22 @@ class Retriever:
     # -- retrieval ---------------------------------------------------------
 
     async def search(
-        self, query: str, k: int = 5, filters: SearchFilters | None = None
+        self,
+        query: str,
+        k: int = 5,
+        filters: SearchFilters | None = None,
+        mode: SearchMode = SearchMode.SEMANTIC,
     ) -> Sequence[SearchHit]:
-        """The `k` Chunks closest to `query`, best first, among those `filters` keeps.
+        """The `k` Chunks that best answer `query`, best first, among those `filters` keeps.
 
+        Semantic mode (the default) ranks by closeness to the query's embedding;
+        keyword mode ranks by the query's exact words (BM25), needing no Embedder.
         The Embedder and Sinks must be open: enter the Retriever, or open them
         yourself, as the Pipeline does before it delegates here.
         """
+        mode = SearchMode(mode)
+        if mode is SearchMode.KEYWORD:
+            return await self._keyword_index().search_text(query, k, filters)
         index = self._index()
         vector = await self.embedder.embed_query(query)
         return await index.search(vector, k, filters, embedder=self.embedder.identity)
@@ -103,16 +116,29 @@ class Retriever:
             "This Retriever cannot search: none of the configured Sinks supports search"
         )
 
+    def _keyword_index(self) -> KeywordSearchable:
+        for sink in self.sinks:
+            if isinstance(sink, KeywordSearchable):
+                return sink
+        raise SearchUnavailableError(
+            "This Retriever cannot search by keyword: none of the configured Sinks"
+            " supports keyword search"
+        )
+
     # -- sync entry point (ADR 0001) ---------------------------------------
 
     def search_sync(
-        self, query: str, k: int = 5, filters: SearchFilters | None = None
+        self,
+        query: str,
+        k: int = 5,
+        filters: SearchFilters | None = None,
+        mode: SearchMode = SearchMode.SEMANTIC,
     ) -> Sequence[SearchHit]:
         """`search()` for callers without an event loop, opening the components for the call."""
-        return asyncio.run(self._search_opened(query, k, filters))
+        return asyncio.run(self._search_opened(query, k, filters, mode))
 
     async def _search_opened(
-        self, query: str, k: int, filters: SearchFilters | None
+        self, query: str, k: int, filters: SearchFilters | None, mode: SearchMode
     ) -> Sequence[SearchHit]:
         async with self:
-            return await self.search(query, k, filters)
+            return await self.search(query, k, filters, mode)

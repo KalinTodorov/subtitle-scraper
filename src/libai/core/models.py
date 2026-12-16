@@ -224,6 +224,13 @@ class SearchHit(Frozen):
     score: float
 
 
+class SearchMode(StrEnum):
+    """How a Retriever answers a query: by meaning (vectors) or by exact words."""
+
+    SEMANTIC = "semantic"
+    KEYWORD = "keyword"
+
+
 class RecordStatus(StrEnum):
     PENDING = "pending"  # being written to the Sinks; they may hold some of it, or none
     DONE = "done"  # every Sink holds exactly this Content

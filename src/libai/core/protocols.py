@@ -133,6 +133,22 @@ class Searchable(Protocol):
 
 
 @runtime_checkable
+class KeywordSearchable(Protocol):
+    """A Sink that can answer text queries by exact words (a keyword index, not a graph)."""
+
+    async def search_text(
+        self, query: str, k: int, filters: SearchFilters | None = None
+    ) -> Sequence[SearchHit]:
+        """The `k` Chunks that best match `query`'s words, best first, among those `filters` keeps.
+
+        No embedder is involved: keyword ranking reads the Chunks' text, so a
+        keyword index is bound to no embedder (ADR 0003 binds vector indexes only).
+        A query whose words no Chunk holds returns no hits.
+        """
+        ...
+
+
+@runtime_checkable
 class Inspectable(Protocol):
     """A Sink that can list what it holds for one Record, for the Record inspector."""
 

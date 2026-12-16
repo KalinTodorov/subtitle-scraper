@@ -14,12 +14,14 @@ from libai.chunkers.fixed import FixedSizeChunker, FixedSizeChunkerConfig
 from libai.core import (
     Chunk,
     EmbeddedChunk,
+    EmbedderIdentity,
     EmbedderMismatchError,
     FilterFields,
     Position,
     RecordKey,
     SearchFilters,
     SearchHit,
+    SearchMode,
 )
 from libai.embedders.fake import FakeEmbedder, FakeEmbedderConfig
 from libai.extractors.text import TextExtractor, TextExtractorConfig
@@ -83,6 +85,83 @@ class StoreOnly:
 
     async def replace(self, key: RecordKey, chunks: Sequence[EmbeddedChunk]) -> None:
         pass
+
+
+class NoEmbedding:
+    """An Embedder that fails if asked: keyword search must not need one."""
+
+    @property
+    def identity(self) -> EmbedderIdentity:
+        return EmbedderIdentity(provider="none", model="none", dimensions=4)
+
+    async def embed_documents(self, texts: Sequence[str]) -> Sequence[Sequence[float]]:
+        raise AssertionError("keyword search must not embed documents")
+
+    async def embed_query(self, text: str) -> Sequence[float]:
+        raise AssertionError("keyword search must not embed the query")
+
+
+#: A project code in one Chunk; the query's other words are common to the rest.
+GRANT_TEXTS = {
+    "grant": "The committee approved P174921 yesterday.",
+    "review-1": "The grant allocation review approved the budget.",
+    "review-2": "A grant allocation review met on Tuesday.",
+    "review-3": "The review of the grant allocation was brief.",
+    "review-4": "Grant allocation review notes were filed.",
+    "review-5": "The allocation review covered the grant.",
+}
+GRANT_QUERY = "grant allocation review P174921"
+
+
+async def test_keyword_mode_answers_by_exact_words_without_embedding() -> None:
+    sink = MemorySink(MemorySinkConfig())
+    async with sink:
+        await fill(sink, FakeEmbedder(FakeEmbedderConfig()), TEXTS)
+        retriever = Retriever(embedder=NoEmbedding(), sinks=[sink])
+        hits = await retriever.search("boro rice", k=5, mode=SearchMode.KEYWORD)
+
+    assert [hit.chunk.key.source_id for hit in hits] == ["rice"]
+
+
+async def test_keyword_mode_without_a_keyword_sink_says_it_cannot_search() -> None:
+    retriever = Retriever(embedder=FakeEmbedder(FakeEmbedderConfig()), sinks=[StoreOnly()])
+
+    with pytest.raises(SearchUnavailableError, match="keyword"):
+        await retriever.search("rural roads", mode=SearchMode.KEYWORD)
+
+
+async def test_an_exact_term_query_ranks_first_by_keyword_but_not_by_semantic() -> None:
+    embedder = FakeEmbedder(FakeEmbedderConfig())
+    sink = MemorySink(MemorySinkConfig())
+    async with embedder, sink:
+        await fill(sink, embedder, GRANT_TEXTS)
+        retriever = Retriever(embedder=embedder, sinks=[sink])
+        semantic = await retriever.search(GRANT_QUERY, k=6)
+        keyword = await retriever.search(GRANT_QUERY, k=6, mode=SearchMode.KEYWORD)
+
+    assert keyword[0].chunk.key.source_id == "grant", "the exact code wins by BM25"
+    assert semantic[0].chunk.key.source_id != "grant", (
+        "the bag-of-words embedder prefers the Chunks sharing the query's common words"
+    )
+
+
+async def test_pipeline_search_delegates_the_mode_to_its_retriever() -> None:
+    embedder = FakeEmbedder(FakeEmbedderConfig())
+    sink = MemorySink(MemorySinkConfig())
+    async with embedder, sink:
+        await fill(sink, embedder, GRANT_TEXTS)
+        pipeline = Pipeline(
+            connectors=[Catalog()],
+            extractor=TextExtractor(TextExtractorConfig()),
+            chunker=FixedSizeChunker(FixedSizeChunkerConfig(size=200, overlap=0)),
+            embedder=embedder,
+            sinks=[sink],
+            state=MemoryStateStore(MemoryStateStoreConfig()),
+        )
+        async with pipeline:
+            hits = await pipeline.search(GRANT_QUERY, k=6, mode=SearchMode.KEYWORD)
+
+    assert hits[0].chunk.key.source_id == "grant"
 
 
 async def test_a_query_ranks_the_chunk_that_shares_its_words_first() -> None:

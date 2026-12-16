@@ -56,6 +56,7 @@ from libai.core import (
     RunStarted,
     SearchFilters,
     SearchHit,
+    SearchMode,
     Sink,
     SinkHolding,
     SkipReason,
@@ -524,9 +525,13 @@ class Pipeline:
     # -- search (delegated to the Retriever) -------------------------------
 
     async def search(
-        self, query: str, k: int = 5, filters: SearchFilters | None = None
+        self,
+        query: str,
+        k: int = 5,
+        filters: SearchFilters | None = None,
+        mode: SearchMode = SearchMode.SEMANTIC,
     ) -> Sequence[SearchHit]:
-        """The `k` Chunks closest to `query`, best first, among those `filters` keeps.
+        """The `k` Chunks that best answer `query`, best first, among those `filters` keeps.
 
         The Retriever answers: the one the factory built from `retrieval:`, or,
         without one, a default over this Pipeline's current Embedder and Sinks.
@@ -539,7 +544,7 @@ class Pipeline:
             else Retriever(embedder=self.embedder, sinks=self.sinks)
         )
         async with self._opened():
-            return await retriever.search(query, k, filters)
+            return await retriever.search(query, k, filters, mode)
 
     # -- sync entry points (ADR 0001) ------------------------------------------
 
@@ -574,10 +579,14 @@ class Pipeline:
         return asyncio.run(self.neighbourhood(key))
 
     def search_sync(
-        self, query: str, k: int = 5, filters: SearchFilters | None = None
+        self,
+        query: str,
+        k: int = 5,
+        filters: SearchFilters | None = None,
+        mode: SearchMode = SearchMode.SEMANTIC,
     ) -> Sequence[SearchHit]:
         """`search()` for callers without an event loop."""
-        return asyncio.run(self.search(query, k, filters))
+        return asyncio.run(self.search(query, k, filters, mode))
 
 
 # -- helpers ---------------------------------------------------------------------

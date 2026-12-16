@@ -7,6 +7,7 @@ breaks exactly the rule that check enforces.
 
 from __future__ import annotations
 
+import re
 from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime
 
@@ -33,6 +34,7 @@ from libai.testing import (
     ConnectorContract,
     EmbedderContract,
     ExtractorContract,
+    KeywordSearchableContract,
     SinkContract,
     StateStoreContract,
 )
@@ -298,6 +300,153 @@ def test_sink_contract_catches_search_that_ignores_filters() -> None:
 def test_sink_contract_catches_filtering_after_taking_k() -> None:
     with pytest.raises(AssertionError):
         SinkContract().test_search_keeps_only_chunks_the_filters_allow(FilterAfterKSink(), 4)
+
+
+_WORDS = re.compile(r"\w+")
+
+
+class WordCountSink:
+    """Scores a Chunk by how many of the query's words it holds, best first.
+
+    Correct about replace, k, filters and empty answers; it knows nothing of
+    IDF or Chunk length, which the last two keyword checks demand. Subclasses
+    bend one of the other rules each.
+    """
+
+    def __init__(self) -> None:
+        self.items: list[EmbeddedChunk] = []
+
+    async def replace(self, key: RecordKey, chunks: Sequence[EmbeddedChunk]) -> None:
+        self.items = [item for item in self.items if item.chunk.key != key] + list(chunks)
+
+    async def search_text(
+        self, query: str, k: int, filters: SearchFilters | None = None
+    ) -> Sequence[SearchHit]:
+        words = set(_WORDS.findall(self._fold(query)))
+        hits: list[SearchHit] = []
+        for item in self.items:
+            if not (filters or SearchFilters()).matches(item.chunk):
+                continue
+            score = float(len(words & set(_WORDS.findall(self._fold(item.chunk.text)))))
+            if score > 0:
+                hits.append(SearchHit(chunk=item.chunk, score=score))
+        hits.sort(key=lambda hit: hit.score, reverse=True)
+        return hits[:k]
+
+    @staticmethod
+    def _fold(text: str) -> str:
+        return text.lower()
+
+
+def test_keyword_contract_accepts_the_word_count_fake() -> None:
+    contract = KeywordSearchableContract()
+    contract.test_an_exact_term_ranks_its_chunk_first(WordCountSink(), 4)
+    contract.test_search_text_returns_at_most_k_hits(WordCountSink(), 4)
+    contract.test_search_text_keeps_only_chunks_the_filters_allow(WordCountSink(), 4)
+    contract.test_a_query_no_chunk_matches_returns_no_hits(WordCountSink(), 4)
+
+
+class CaseSensitiveKeywordSink(WordCountSink):
+    """Matches words as written, so a lowercase query misses an uppercase code."""
+
+    @staticmethod
+    def _fold(text: str) -> str:
+        return text
+
+
+def test_keyword_contract_catches_case_sensitive_matching() -> None:
+    with pytest.raises(AssertionError):
+        KeywordSearchableContract().test_an_exact_term_ranks_its_chunk_first(
+            CaseSensitiveKeywordSink(), 4
+        )
+
+
+class KIgnoringKeywordSink(WordCountSink):
+    """Returns every matching Chunk, whatever k says."""
+
+    async def search_text(
+        self, query: str, k: int, filters: SearchFilters | None = None
+    ) -> Sequence[SearchHit]:
+        return await super().search_text(query, 1000, filters)
+
+
+def test_keyword_contract_catches_search_text_that_ignores_k() -> None:
+    with pytest.raises(AssertionError):
+        KeywordSearchableContract().test_search_text_returns_at_most_k_hits(
+            KIgnoringKeywordSink(), 4
+        )
+
+
+class FilterIgnoringKeywordSink(WordCountSink):
+    """Returns matching Chunks of every Record, whatever the filters say."""
+
+    async def search_text(
+        self, query: str, k: int, filters: SearchFilters | None = None
+    ) -> Sequence[SearchHit]:
+        return await super().search_text(query, k, None)
+
+
+def test_keyword_contract_catches_search_text_that_ignores_filters() -> None:
+    with pytest.raises(AssertionError):
+        KeywordSearchableContract().test_search_text_keeps_only_chunks_the_filters_allow(
+            FilterIgnoringKeywordSink(), 4
+        )
+
+
+class FilterAfterKKeywordSink(WordCountSink):
+    """Filters, but only among the k best hits, so a filter can leave fewer than k."""
+
+    async def search_text(
+        self, query: str, k: int, filters: SearchFilters | None = None
+    ) -> Sequence[SearchHit]:
+        best = await super().search_text(query, k, None)
+        return [hit for hit in best if (filters or SearchFilters()).matches(hit.chunk)]
+
+
+def test_keyword_contract_catches_filtering_after_taking_k() -> None:
+    with pytest.raises(AssertionError):
+        KeywordSearchableContract().test_search_text_keeps_only_chunks_the_filters_allow(
+            FilterAfterKKeywordSink(), 4
+        )
+
+
+class ZeroScoreKeywordSink(WordCountSink):
+    """Pads the answer with every other Chunk at score zero."""
+
+    async def search_text(
+        self, query: str, k: int, filters: SearchFilters | None = None
+    ) -> Sequence[SearchHit]:
+        hits = list(await super().search_text(query, k, filters))
+        found = {hit.chunk.chunk_id for hit in hits}
+        hits.extend(
+            SearchHit(chunk=item.chunk, score=0.0)
+            for item in self.items
+            if item.chunk.chunk_id not in found and (filters or SearchFilters()).matches(item.chunk)
+        )
+        return hits
+
+
+def test_keyword_contract_catches_hits_that_match_no_query_word() -> None:
+    with pytest.raises(AssertionError):
+        KeywordSearchableContract().test_a_query_no_chunk_matches_returns_no_hits(
+            ZeroScoreKeywordSink(), 4
+        )
+
+
+def test_keyword_contract_catches_ranking_without_idf() -> None:
+    # Every Chunk scores 1 for "the zebra"; without IDF the rare word says no
+    # more than the common one, and the first-written Chunk wins the tie.
+    with pytest.raises(AssertionError):
+        KeywordSearchableContract().test_a_rare_word_outweighs_a_common_one(WordCountSink(), 4)
+
+
+def test_keyword_contract_catches_ranking_without_length_normalisation() -> None:
+    # Both Chunks hold "zebra" once; without length normalisation they tie,
+    # and the long Chunk, written first, comes back first.
+    with pytest.raises(AssertionError):
+        KeywordSearchableContract().test_a_short_chunk_beats_a_long_one_holding_the_word_once(
+            WordCountSink(), 4
+        )
 
 
 class SectionChunker:

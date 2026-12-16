@@ -12,6 +12,7 @@ uv run libai ingest     # exits 1 if any Record failed; --fail-fast stops at the
 uv run libai retry RUN_ID  # only that run's Failed Records again; safe to repeat
 uv run libai runs       # past Ingestion Runs, oldest first
 uv run libai search "travel time to the health post"
+uv run libai search --mode keyword "boro harvest"   # exact words (BM25), no embedder
 ```
 
 ## World Bank Documents & Reports
@@ -157,6 +158,17 @@ with the default, `concurrency: 1`. It pays off when Records wait on the network
 Documents took 189 s one at a time and 115 s four at a time. It does not when the embedder
 runs on this machine's CPU, which is already busy. `benchmarks/concurrency.py` times a config
 at several levels (see `docs/learning-log.md`).
+
+## Keyword search
+
+`libai search --mode keyword "P174921"` ranks Chunks by the query's exact words (BM25), so a
+project code or a rare name finds its Chunk even when semantic search ranks it badly. The
+memory Sink answers both modes from what it holds; keyword search reads only the Chunks' text
+and needs no embedder. Words match case-insensitively as written (no stemming), a Chunk
+holding none of the query's words is not a hit, and the same `SearchFilters` narrow both
+modes. The default mode stays `semantic`; the library call is
+`search(query, k, filters, mode=SearchMode.KEYWORD)` (`SearchMode` and the optional
+`KeywordSearchable` Sink Protocol are exported from `libai`).
 
 ## Retrieval evaluation
 

@@ -2,6 +2,16 @@
 
 What each piece of work taught, in a few lines. Decisions themselves live in `docs/adr/`.
 
+## 30: Keyword search with BM25 (implemented and drafted by Qwen at the learner's request; rewrite it in your own words)
+
+- **A capability beside `Searchable`, not a new kind of Sink.** `KeywordSearchable.search_text(query, k, filters)` takes the query's text and no embedder identity: ADR 0003 binds *vectors* to the model that made them, and words are comparable no matter who embedded them. One Sink can hold both capabilities — the memory Sink now, the pgvector Sink in ticket 33 — so hybrid search later asks one store two ways.
+- **Extending the memory Sink beat a BM25-only Sink.** Its snapshot already keeps every Chunk's text, so keyword search works across processes with no second store and no config change; a separate Sink would hold the same Chunks twice and need both configured. The cost: the Sink's name says "memory", not "vector" — which it no longer is only.
+- **BM25's parts, chosen plainly.** Okapi with the usual k1=1.2, b=0.75; IDF `ln(1 + (N − df + 0.5)/(df + 0.5))`, always positive, so "score > 0" is exactly "holds a query word" and a query nothing matches returns no hits (unlike cosine, which ranks everything). Words are `\w+` lowercased — the fake embedder's tokenizer — with no stemming (a project code or a rare name must match as written) and no stop-word list (IDF already downweights common words). Query terms count once each.
+- **Statistics over the filtered candidates, worked out per query.** The corpus being ranked is what the filters keep, so IDF and average length describe it, not the whole store. Recomputing per query costs one scan — the Sink's cosine search already scans everything — and can never go stale after a `replace`.
+- **The mode is a call, not a config.** `SearchMode` (`semantic`, `keyword`) is a parameter of `search()`/`search_sync()` and `libai search --mode`, default semantic, so the CLI and (later) the playground choose per query; the `retrieval:` section stays empty for ticket 31's fusion settings.
+- **Two checks make it BM25 rather than word counting.** A fake that scores by how many query words a Chunk holds passes the mechanical checks (exact term first, k, filters before k, no match → no hits) but fails the rare-word check (no IDF) and the short-Chunk check (no length normalisation). Each of the six contract checks is shown to catch its own broken Sink in `tests/test_contracts_catch_violations.py`.
+- **The motivating case, made deterministic.** With the hashing bag-of-words embedder, a query mixing a unique code (`P174921`) with words common to five other Chunks ranks the code's Chunk first by BM25 (the code's IDF is high, the common words' low) and not first semantically (the distractors share three query words, the code's Chunk one). The test asserts both, so it shows the gap keyword search fills, not just that keyword search works.
+
 ## 23: Record inspector (implemented and drafted by Claude; rewrite it in your own words)
 
 - **A second consumer finds the gaps.** The CLI never needed to show one Record, so the public API had no way to: the StateStore forgot metadata, a Connector can only list its whole Source, and a Sink could only be searched. The server's import contract made each gap a library change (ADR 0013) instead of a workaround.

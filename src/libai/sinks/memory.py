@@ -1,18 +1,22 @@
-"""An in-memory vector Sink, optionally snapshotted to a JSON file.
+"""An in-memory Sink: vector search (cosine) and keyword search (BM25),
+optionally snapshotted to a JSON file.
 
 The snapshot lets one CLI process ingest and a later one search. It is loaded
 when the Sink opens and written when it closes, which is why this Sink is an
 async context manager.
 
-The Sink is bound to the first embedder that writes to it, and the snapshot
-keeps that binding, so a later process cannot mix in another model's vectors
-or query with one (ADR 0003).
+The vector index is bound to the first embedder that writes to it, and the
+snapshot keeps that binding, so a later process cannot mix in another model's
+vectors or query with one (ADR 0003). Keyword search reads only the Chunks'
+text, so it is bound to no embedder.
 """
 
 from __future__ import annotations
 
 import asyncio
 import math
+import re
+from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -29,6 +33,14 @@ from libai.core import (
     SearchFilters,
     SearchHit,
 )
+
+#: Words are what `\w+` finds, lowercased: the same tokenizer the fake embedder
+#: counts with. No stemming: a project code or a rare name must match as written.
+_WORD = re.compile(r"\w+")
+
+#: Okapi BM25's usual defaults: k1 saturates term frequency, b normalises length.
+_BM25_K1 = 1.2
+_BM25_B = 0.75
 
 
 class _Snapshot(BaseModel):
@@ -92,6 +104,53 @@ class MemorySink(BaseComponent[MemorySinkConfig]):
             for item in items
             if filters.matches(item.chunk)
         ]
+        hits.sort(key=lambda hit: hit.score, reverse=True)
+        return hits[:k]
+
+    async def search_text(
+        self, query: str, k: int, filters: SearchFilters | None = None
+    ) -> Sequence[SearchHit]:
+        """The `k` Chunks that best match `query`'s words by BM25, best first.
+
+        The statistics (Chunk count, document frequencies, average length) are
+        worked out over the Chunks `filters` keeps, so they describe the corpus
+        being ranked. A Chunk holding none of the query's words is not a hit.
+        """
+        terms = list(dict.fromkeys(_WORD.findall(query.lower())))
+        if not terms:
+            return []
+        filters = filters or SearchFilters()
+        corpus = [
+            (item.chunk, Counter(_WORD.findall(item.chunk.text.lower())))
+            for items in self._snapshot.records.values()
+            for item in items
+            if filters.matches(item.chunk)
+        ]
+        if not corpus:
+            return []
+        count = len(corpus)
+        average_length = sum(sum(counts.values()) for _, counts in corpus) / count
+        document_frequency = {
+            term: sum(1 for _, counts in corpus if term in counts) for term in terms
+        }
+        hits: list[SearchHit] = []
+        for chunk, counts in corpus:
+            length = sum(counts.values())
+            score = 0.0
+            for term in terms:
+                frequency = counts.get(term, 0)
+                if not frequency:
+                    continue
+                df = document_frequency[term]
+                idf = math.log(1 + (count - df + 0.5) / (df + 0.5))
+                score += (
+                    idf
+                    * frequency
+                    * (_BM25_K1 + 1)
+                    / (frequency + _BM25_K1 * (1 - _BM25_B + _BM25_B * length / average_length))
+                )
+            if score > 0:
+                hits.append(SearchHit(chunk=chunk, score=score))
         hits.sort(key=lambda hit: hit.score, reverse=True)
         return hits[:k]
 

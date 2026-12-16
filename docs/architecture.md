@@ -29,7 +29,7 @@ How the abstractions map onto LlamaIndex's is in [llamaindex-comparison.md](llam
                                                          │ StateStore │  RecordState: done
                                                          └────────────┘
 
- search(query, k, filters) ─▶ the Retriever (a separate path; see Retrieval below) ─▶ ranked SearchHits
+ search(query, k, filters, mode) ─▶ the Retriever (a separate path; see Retrieval below) ─▶ ranked SearchHits
  inspect(key) ─▶ StateStore (state + Record) ─▶ Connector.load ─▶ Extractor ─▶ Chunker   (nothing written)
                                              └▶ every Sink that is Inspectable: chunks(key)
  neighbourhood(key) ─▶ first Sink that is Explorable ─▶ Neighbourhood (nodes and links)
@@ -60,36 +60,47 @@ Each Connector must name a different Source, or one's removal step would delete 
 Records; the Pipeline refuses two Connectors with the same `source`, and stops a run if a
 Connector yields a Record whose key names another Source.
 
-### Retrieval through a Retriever (ticket 29)
+### Retrieval through a Retriever (tickets 29, 30)
 
 Ingestion and retrieval are separate paths. The Pipeline ingests; a **Retriever**
-(`libai/retrieval.py`) answers a query. It owns what used to be the Pipeline's search logic:
+(`libai/retrieval.py`) answers a query. It owns what used to be the Pipeline's search logic,
+and the `mode` (`SearchMode`) chooses the path:
 
 ```
- search(query, k, filters)
+ search(query, k, filters, mode)
         │
         ▼
- ┌───────────┐  embed_query(query) → vector
+ ┌───────────┐  semantic: embed_query(query) → vector
  │ Retriever │──────────────┐
  └───────────┘              ▼
-                     first Sink that is Searchable ─▶ ranked SearchHits
-                     (search(vector, k, filters, embedder=…))
+        │             first Sink that is Searchable ─▶ ranked SearchHits
+        │             (search(vector, k, filters, embedder=…))
+        │
+        │  keyword: no Embedder
+        └────────────▶ first Sink that is KeywordSearchable ─▶ ranked SearchHits
+                      (search_text(query, k, filters))
 ```
 
-The Retriever embeds the query with the configured **Embedder** and asks the first `Searchable`
-**Sink** for the nearest **Chunks** among those the `SearchFilters` keep: any of several
-Sources, countries, languages or document types, and a date range. With no `Searchable` Sink it
-raises `SearchUnavailableError`; the server's search page shows that, or an
-`EmbedderMismatchError`, on the page instead of failing the request.
+In **semantic** mode (the default) the Retriever embeds the query with the configured
+**Embedder** and asks the first `Searchable` **Sink** for the nearest **Chunks** among those
+the `SearchFilters` keep: any of several Sources, countries, languages or document types, and
+a date range. In **keyword** mode it asks the first `KeywordSearchable` Sink for the Chunks
+whose words match the query, ranked by BM25 — no Embedder is involved, and a keyword index is
+bound to no embedder (ADR 0003 binds vector indexes only). `MemorySink` answers both modes
+from the Chunks it holds: cosine over the vectors, BM25 over the text, so a project code or a
+rare name is found even when semantic search ranks it badly. With no Sink supporting the
+requested mode the Retriever raises `SearchUnavailableError`; the server's search page shows
+that, or an `EmbedderMismatchError`, on the page instead of failing the request.
 
-`Pipeline.search(query, k, filters)` and `search_sync()` still work exactly as before, but now
-delegate: the Pipeline opens its components and hands the query to its Retriever. `build_pipeline()`
-builds that Retriever from the same Embedder and Sinks (the batched Embedder when `concurrency > 1`),
-reading the optional `retrieval:` section. A Pipeline built directly, without a Retriever, searches
-through a default one over its current Embedder and Sinks. Either way the search logic lives in the
-Retriever, so the later retrieval tickets (keyword search, hybrid fusion, reranking) plug into it
-instead of growing the Pipeline. The `retrieval:` section is empty today — semantic search needs no
-settings — and is the seam those settings join; an unknown key is a `ConfigError`.
+`Pipeline.search(query, k, filters, mode)` and `search_sync()` still work exactly as before,
+but now delegate: the Pipeline opens its components and hands the query to its Retriever.
+`build_pipeline()` builds that Retriever from the same Embedder and Sinks (the batched
+Embedder when `concurrency > 1`), reading the optional `retrieval:` section. A Pipeline built
+directly, without a Retriever, searches through a default one over its current Embedder and
+Sinks. Either way the search logic lives in the Retriever, so the later retrieval tickets
+(hybrid fusion, reranking) plug into it instead of growing the Pipeline. The `retrieval:`
+section is empty today — the mode is chosen per search, not in the file — and is the seam
+those settings join; an unknown key is a `ConfigError`.
 
 Like the components it uses, the Retriever is an async context manager that opens its Embedder and
 Sinks; `search()` assumes they are open (the Pipeline opens its own), and `search_sync()` opens them
@@ -349,6 +360,7 @@ an earlier stage produced.
 | `Content` / `Section` / `Position` | Extraction output: ordered sections, each with a **Position** (character offsets, page or row; a Chunk that runs across pages adds `page_end`, its last page). `Content.content_hash()` gives the **Content Hash**. |
 | `Chunk` | A retrieval-sized piece of text, with its `RecordKey`, ordinal and Position, so every search hit traces back to where it came from. |
 | `FilterFields`, `SearchFilters` | What a Chunk can be filtered by, copied from its Record; what a search keeps (ADR 0010). |
+| `SearchMode` | How the Retriever ranks: `semantic` (nearest vectors, the default) or `keyword` (the query's exact words, BM25). |
 | `EmbeddedChunk`, `SearchHit`, `EmbedderIdentity`, `RecordState` | Vectors on their way to Sinks, with the identity of the embedder that made them; search results; what produced a vector (ADR 0003); and what the StateStore remembers (ADR 0004). |
 
 ### Protocols (`core/protocols.py`)
@@ -368,6 +380,7 @@ Pipeline offers `run_sync()`, `retry_sync()`, `runs_sync()`, `events_sync()`, `r
 | `RecordAware` | `replace_record(record, chunks)`: a Sink that wants the whole Record, not only its Chunks, because it keeps what the Record's metadata links it to (ADR 0011). The Pipeline writes a Record to it this way; removal is still `replace(key, [])`. | `Neo4jSink`: `(:Chunk)-[:PART_OF]->(:Record)`, and from the Record `ABOUT` each `:Country`, `FROM_PROJECT` each `:Project`, `ON_TOPIC` each `:Topic` and `VOLUME_OF` its `:Report`, read from `Record.metadata` (`countries`, `project_ids`, `topics`, `report_number`). Those nodes are shared, so the Documents of one Report meet at it; one no Record links to any more is deleted. An Indicator's Record (`metadata["indicator"]`) `DESCRIBES` its `:Indicator`, and, given a `MentionFinder`, any Record `MENTIONS` each `:Indicator` its Chunks name (ADR 0012) |
 | `Inspectable` | `chunks(key)`: a Sink that can list the Chunks it holds for one Record, in ordinal order, for the Record inspector (ADR 0013). | `MemorySink`; `PgVectorSink`; `Neo4jSink` (filter fields read from the Record node) |
 | `Searchable` | `search(vector, k, filters, embedder=…)`: a Sink that can answer vector queries, filtered, from the embedder it is bound to. | `MemorySink`; `PgVectorSink` (filters and ranks in one SQL query, HNSW index with iterative scans) |
+| `KeywordSearchable` | `search_text(query, k, filters)`: a Sink that can answer text queries by exact words, filtered, ranked best first; no embedder involved. A query no Chunk matches returns no hits. | `MemorySink`: Okapi BM25 (k1=1.2, b=0.75) over the Chunks it holds, its statistics worked out over the filter-kept candidates; words are `\w+` lowercased, with no stemming, so codes and rare names match as written |
 | `Explorable` | `neighbourhood(key)`: a Sink that can show what one Record links to, for the graph view. | `Neo4jSink` |
 | `MentionFinder` | `find(text)` → the codes of the Indicators the text mentions. A graph Sink asks it about each Chunk (ADR 0012). | `IndicatorNameMatcher`: reads the Indicators' names from a Connector (the WDI one) when it opens, then matches each full name or code, ignoring case and line breaks, the longest name winning |
 | `Observer` | `notify(event)`: hears every event of a run, in order. | `RunReport`; the CLI's progress display |
@@ -442,7 +455,9 @@ The `neo4j` Sink takes an optional `mentions` section, built from its own `Regis
 An optional `retrieval:` section configures the Retriever. `build_pipeline()` validates it
 against `RetrievalConfig` (empty today, so `retrieval: {}` is the whole of it) and builds the
 Retriever from the same Embedder and Sinks the Pipeline gets; leaving the section out keeps
-semantic search. An unknown key is a `ConfigError`, so a typo is caught rather than ignored.
+semantic search. The mode is chosen per search (`search(..., mode=SearchMode.KEYWORD)`,
+`libai search --mode keyword`), not in the file. An unknown key is a `ConfigError`, so a typo
+is caught rather than ignored.
 
 An `answerer:` section configures the server's Answerer. `PipelineConfig` keeps it so that one
 file configures both, but the library never reads it: `libai_server/config.py` builds it (ADR 0005).
@@ -502,6 +517,7 @@ manager (as the Pipeline does) and closes it afterwards. Checks run their async 
 | `ChunkerContract` | `chunker`, `max_chunk_size`; optionally `record`, `content` | every Chunk carries its Record's key and ordinals 0..n-1; each Chunk's Position lies in one section whose text at those offsets is the Chunk's text, or spans several sections and is their parts joined by `\n`, from `page` to `page_end` (ADR 0009); no empty Chunks; no Chunk over `max_chunk_size`, as `chunk_size(text)` measures it (characters by default; a token chunker's test overrides it to count tokens, and `size_unit` to say so); blank Content gives none |
 | `EmbedderContract` | `embedder`; optionally `tolerance` | vectors have `identity.dimensions`; a batch gives one vector per text, in order; an empty batch gives none |
 | `SinkContract` | `sink`; optionally `dimensions`, `holds_vectors` | replacing a Record twice leaves one copy of its Chunks; replacing with fewer (or no) Chunks removes the rest; other Records are untouched; a write from another embedder is refused (unless `holds_vectors = False`: a Sink with no vectors is bound to no embedder); if `RecordAware`, `replace_record` replaces the same way; if `Inspectable`, `chunks(key)` gives back exactly what was written, filter fields included, and nothing once removed; if `Explorable`, a Record's neighbourhood holds it as a node once written and is None before and once removed; if `Searchable`, search returns at most `k` hits, best first, keeps only what the filters allow (before taking `k`), and refuses a query from another embedder |
+| `KeywordSearchableContract` | `sink` (a Sink that is also KeywordSearchable); optionally `dimensions` | an exact term ranks its Chunk first, case-insensitively, hits best first; at most `k` hits; only what the filters allow, before taking `k`; a query no Chunk matches (or a blank one) returns no hits; a rare word outweighs a common one (IDF); a short Chunk beats a long one holding the word once (length normalisation) |
 | `StateStoreContract` | `state_store` | put then get round-trips, with the Record and its metadata; an unknown Record has no state; a later put wins; the same source id in two Sources stays apart; `keys` lists one Source's Records only; a deleted Record is gone and deleting an unknown one is no error; events come back per run in the order added, with every field and any character; runs are listed oldest first |
 
 A few rules the checks assume:

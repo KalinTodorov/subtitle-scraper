@@ -56,6 +56,12 @@ the same version with `uv version X.Y.Z`, commit, then tag `vX.Y.Z` and push the
   `SearchHit`s with the configured Embedder and the first Searchable Sink, separate from the
   ingestion Pipeline. `build_pipeline()` builds one from an optional `retrieval:` config
   section, empty today; leaving the section out keeps semantic search.
+- Keyword search: an optional `KeywordSearchable` Sink Protocol (`search_text(query, k,
+  filters)`), implemented by the memory Sink with BM25 over the Chunks it holds and checked
+  by `KeywordSearchableContract`. `SearchMode` (`semantic`, `keyword`) is exported from
+  `libai`; `search(..., mode=...)` and `libai search --mode keyword` choose it. Keyword search
+  reads only the Chunks' text, needs no embedder, and returns no hits for a query no Chunk
+  matches; the default mode stays semantic.
 
 ### Changed
 

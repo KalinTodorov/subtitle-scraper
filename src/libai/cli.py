@@ -21,6 +21,7 @@ from libai.core import (
     RecordFailed,
     RecordRemoved,
     RecordSkipped,
+    SearchMode,
     SkipReason,
     StageError,
 )
@@ -103,9 +104,15 @@ def _parser() -> argparse.ArgumentParser:
     retry.add_argument("--fail-fast", action="store_true", help="stop at the first Failed Record")
     runs = add("runs", "List the Ingestion Runs the StateStore kept, oldest first")
     runs.add_argument("run_id", nargs="?", help="list this run's events instead")
-    search = add("search", "Find the Chunks closest to a query")
+    search = add("search", "Find the Chunks that best answer a query")
     search.add_argument("query")
     search.add_argument("-k", type=int, default=5, help="number of results (default 5)")
+    search.add_argument(
+        "--mode",
+        choices=[mode.value for mode in SearchMode],
+        default=SearchMode.SEMANTIC.value,
+        help="rank by meaning (semantic, the default) or by exact words (keyword)",
+    )
     return parser
 
 
@@ -154,7 +161,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"{report.run_id}  {started}  {_outcome(report)}  {_counts(report)}")
         return 0
 
-    hits = pipeline.search_sync(args.query, k=args.k)
+    hits = pipeline.search_sync(args.query, k=args.k, mode=SearchMode(args.mode))
     if not hits:
         print("No results. Has anything been ingested?")
     for rank, hit in enumerate(hits, start=1):

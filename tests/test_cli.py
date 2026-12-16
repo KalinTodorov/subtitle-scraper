@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pytest
+from test_retrieval import GRANT_QUERY, GRANT_TEXTS
 
 from libai.cli import main
 
@@ -59,6 +60,75 @@ def test_search_works_with_a_retrieval_section(
     lines = capsys.readouterr().out.splitlines()
     assert lines[0].startswith("1.")
     assert "fixtures:roads.txt" in lines[0]
+
+
+@pytest.fixture
+def keyword_config(tmp_path: Path) -> Path:
+    """A folder where one file holds a project code and the rest share the query's other words."""
+    folder = tmp_path / "docs"
+    folder.mkdir()
+    for name, text in GRANT_TEXTS.items():
+        (folder / f"{name}.txt").write_text(text, encoding="utf-8")
+    path = tmp_path / "libai.yaml"
+    path.write_text(
+        f"""
+sources: [{{type: files, name: grants, path: {folder.as_posix()}}}]
+extractor: {{type: text}}
+chunker: {{type: fixed, size: 200, overlap: 0}}
+embedder: {{type: fake, dimensions: 512}}
+sinks: [{{type: memory, path: {(tmp_path / "index.json").as_posix()}}}]
+""",
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_search_mode_keyword_ranks_the_exact_term_first(
+    keyword_config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["ingest", "--config", str(keyword_config)]) == 0
+    capsys.readouterr()
+
+    assert main(["search", "--config", str(keyword_config), "--mode", "keyword", GRANT_QUERY]) == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("1.")
+    assert "grants:grant.txt" in lines[0], "the Chunk with the exact code ranks first"
+    assert "chars 0-" in lines[0], "its Position"
+    assert "P174921" in lines[1]
+
+
+def test_search_without_a_mode_stays_semantic(
+    keyword_config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["ingest", "--config", str(keyword_config)]) == 0
+    capsys.readouterr()
+
+    assert main(["search", "--config", str(keyword_config), GRANT_QUERY]) == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    assert "grants:grant.txt" not in lines[0], "semantic search prefers the shared words"
+
+
+def test_keyword_search_with_no_matching_word_says_no_results(
+    keyword_config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["ingest", "--config", str(keyword_config)]) == 0
+    capsys.readouterr()
+
+    assert main(["search", "--config", str(keyword_config), "--mode", "keyword", "aardvark"]) == 0
+
+    assert "No results" in capsys.readouterr().out
+
+
+def test_search_rejects_an_unknown_mode(
+    keyword_config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["search", "--config", str(keyword_config), "--mode", "fuzzy", "roads"])
+
+    assert exc.value.code == 2
+    assert "invalid choice" in capsys.readouterr().err
 
 
 def test_bad_config_exits_with_an_error_message(

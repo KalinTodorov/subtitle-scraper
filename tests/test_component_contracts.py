@@ -35,6 +35,7 @@ from libai.testing import (
     ConnectorContract,
     EmbedderContract,
     ExtractorContract,
+    KeywordSearchableContract,
     SinkContract,
     StateStoreContract,
 )
@@ -52,13 +53,13 @@ class TestSqliteStateStore(StateStoreContract):
         return SqliteStateStore(SqliteStateStoreConfig(path=tmp_path / "state.db"))
 
 
-class TestMemorySink(SinkContract):
+class TestMemorySink(SinkContract, KeywordSearchableContract):
     @pytest.fixture
     def sink(self) -> Sink:
         return MemorySink(MemorySinkConfig())
 
 
-class TestMemorySinkWithSnapshot(SinkContract):
+class TestMemorySinkWithSnapshot(SinkContract, KeywordSearchableContract):
     @pytest.fixture
     def sink(self, tmp_path: Path) -> Sink:
         return MemorySink(MemorySinkConfig(path=tmp_path / "index.json"))

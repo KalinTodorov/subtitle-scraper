@@ -42,6 +42,7 @@ from libai.core import (
     Extractor,
     FilterFields,
     Inspectable,
+    KeywordSearchable,
     PipelineEvent,
     Position,
     Provenance,
@@ -762,6 +763,205 @@ def _searchable_or_skip(sink: Sink) -> Searchable:
     if not isinstance(sink, Searchable):
         pytest.skip(f"{type(sink).__name__} is not Searchable")
     return sink
+
+
+def _keyword_chunks(
+    key: RecordKey, texts: Sequence[str], dimensions: int, filters: FilterFields | None = None
+) -> list[EmbeddedChunk]:
+    """Chunks with the given texts; their vectors are placeholders keyword search never reads."""
+    return [
+        EmbeddedChunk(
+            chunk=Chunk(
+                key=key,
+                ordinal=ordinal,
+                text=text,
+                position=Position(start=ordinal * 100, end=ordinal * 100 + len(text)),
+                filters=filters or FilterFields(),
+            ),
+            vector=(1.0,) * dimensions,
+            embedder=_identity(dimensions),
+        )
+        for ordinal, text in enumerate(texts)
+    ]
+
+
+def _keyword_searchable(sink: Sink) -> KeywordSearchable:
+    if not isinstance(sink, KeywordSearchable):
+        raise TypeError(f"{type(sink).__name__} is not KeywordSearchable")
+    return sink
+
+
+class KeywordSearchableContract:
+    """What every KeywordSearchable Sink must do. Override the `sink` fixture.
+
+    The checks write Chunks through `replace` and read them back through
+    `search_text`, so the Sink under test must be both. A fixture that is not
+    KeywordSearchable fails the checks loudly rather than skipping them.
+    """
+
+    #: Enough to return every Chunk any check writes.
+    search_limit = 1000
+
+    @pytest.fixture
+    def sink(self) -> Sink:
+        raise NotImplementedError("Override the `sink` fixture with the Sink under test")
+
+    @pytest.fixture
+    def dimensions(self) -> int:
+        """Vector length the checks write; keyword search never reads the vectors."""
+        return 4
+
+    def test_an_exact_term_ranks_its_chunk_first(self, sink: Sink, dimensions: int) -> None:
+        async def check() -> None:
+            async with opened(sink) as s:
+                keyword = _keyword_searchable(s)
+                code = make_record("code").key
+                rice = make_record("rice").key
+                plain = make_record("plain").key
+                await s.replace(
+                    code, _keyword_chunks(code, ["The committee approved P174921."], dimensions)
+                )
+                await s.replace(
+                    rice, _keyword_chunks(rice, ["Boro rice harvest rose in Sylhet."], dimensions)
+                )
+                await s.replace(
+                    plain, _keyword_chunks(plain, ["Rice production rose sharply."], dimensions)
+                )
+
+                exact = await keyword.search_text("p174921", self.search_limit)
+                assert [hit.chunk.key for hit in exact] == [code], (
+                    "the exact term matches case-insensitively, and only its Chunk matches"
+                )
+
+                hits = await keyword.search_text("rice harvest", self.search_limit)
+                assert [hit.chunk.key for hit in hits] == [rice, plain], (
+                    "the Chunk with both query words outranks the one with only one"
+                )
+                scores = [hit.score for hit in hits]
+                assert scores == sorted(scores, reverse=True), "hits must be best first"
+
+        run(check())
+
+    def test_search_text_returns_at_most_k_hits(self, sink: Sink, dimensions: int) -> None:
+        async def check() -> None:
+            async with opened(sink) as s:
+                keyword = _keyword_searchable(s)
+                for name in ("one", "two", "three"):
+                    key = make_record(name).key
+                    await s.replace(
+                        key, _keyword_chunks(key, [f"Rural roads in {name}."], dimensions)
+                    )
+                hits = await keyword.search_text("roads", 2)
+                assert len(hits) == 2
+
+        run(check())
+
+    def test_search_text_keeps_only_chunks_the_filters_allow(
+        self, sink: Sink, dimensions: int
+    ) -> None:
+        async def check() -> None:
+            async with opened(sink) as s:
+                keyword = _keyword_searchable(s)
+                kenya = FilterFields(
+                    country="Kenya",
+                    language="English",
+                    document_type="Report",
+                    date=date(2021, 3, 1),
+                )
+                peru = FilterFields(
+                    country="Peru",
+                    language="French",
+                    document_type="Brief",
+                    date=date(2019, 6, 30),
+                )
+                records = {
+                    "kenya": (make_record("kenya").key, kenya, "Rural roads in Kenya."),
+                    "peru": (make_record("peru").key, peru, "Rural roads in Peru."),
+                    "untagged": (
+                        make_record("untagged", source="other").key,
+                        FilterFields(),
+                        "Roads were rebuilt.",
+                    ),
+                }
+                for key, fields, text in records.values():
+                    await s.replace(key, _keyword_chunks(key, [text], dimensions, filters=fields))
+
+                async def found(filters: SearchFilters | None) -> set[str]:
+                    hits = await keyword.search_text("roads", self.search_limit, filters)
+                    return {hit.chunk.key.source_id for hit in hits}
+
+                assert await found(None) == set(records)
+                assert await found(SearchFilters()) == set(records)
+                assert await found(SearchFilters(sources=["other"])) == {"untagged"}
+                assert await found(SearchFilters(countries=["Kenya"])) == {"kenya"}
+                assert await found(SearchFilters(languages=["French"])) == {"peru"}
+                assert await found(SearchFilters(document_types=["Report"])) == {"kenya"}
+                assert await found(SearchFilters(date_from=date(2020, 1, 1))) == {"kenya"}
+                assert await found(SearchFilters(date_to=date(2019, 6, 30))) == {"peru"}
+                both = SearchFilters(countries=["Kenya", "Peru"], languages=["French"])
+                assert await found(both) == {"peru"}, "filters must all hold at once"
+                hits = await keyword.search_text("roads", 1, SearchFilters(countries=["Peru"]))
+                assert [hit.chunk.filters for hit in hits] == [peru], "k applies after filtering"
+
+        run(check())
+
+    def test_a_query_no_chunk_matches_returns_no_hits(self, sink: Sink, dimensions: int) -> None:
+        async def check() -> None:
+            async with opened(sink) as s:
+                keyword = _keyword_searchable(s)
+                key = make_record().key
+                await s.replace(
+                    key, _keyword_chunks(key, ["Rural roads cut travel time."], dimensions)
+                )
+                assert list(await keyword.search_text("aardvark", self.search_limit)) == []
+                assert list(await keyword.search_text("", self.search_limit)) == []
+                assert list(await keyword.search_text("  \n ", self.search_limit)) == []
+
+        run(check())
+
+    def test_a_rare_word_outweighs_a_common_one(self, sink: Sink, dimensions: int) -> None:
+        """A word in most Chunks says little; one in a single Chunk says a lot (IDF)."""
+
+        async def check() -> None:
+            async with opened(sink) as s:
+                keyword = _keyword_searchable(s)
+                texts = {
+                    "common": "The report said the plan met the target.",
+                    "roads": "The roads were rebuilt.",
+                    "harvest": "The harvest rose.",
+                    "rare": "Zebra crossings were counted.",
+                }
+                for name, text in texts.items():
+                    key = make_record(name).key
+                    await s.replace(key, _keyword_chunks(key, [text], dimensions))
+                hits = await keyword.search_text("the zebra", self.search_limit)
+                assert hits[0].chunk.key.source_id == "rare", (
+                    "the Chunk with the rare word outranks Chunks with only the common one,"
+                    " however often it appears"
+                )
+
+        run(check())
+
+    def test_a_short_chunk_beats_a_long_one_holding_the_word_once(
+        self, sink: Sink, dimensions: int
+    ) -> None:
+        """Length normalisation: the same word once means more in a short Chunk."""
+
+        async def check() -> None:
+            async with opened(sink) as s:
+                keyword = _keyword_searchable(s)
+                long = make_record("long").key
+                short = make_record("short").key
+                await s.replace(
+                    long, _keyword_chunks(long, ["Zebra " + "filler " * 30], dimensions)
+                )
+                await s.replace(short, _keyword_chunks(short, ["Zebra crossing."], dimensions))
+                hits = await keyword.search_text("zebra", self.search_limit)
+                assert [hit.chunk.key for hit in hits] == [short, long], (
+                    "the long Chunk, written first, must not win on length alone"
+                )
+
+        run(check())
 
 
 class StateStoreContract:

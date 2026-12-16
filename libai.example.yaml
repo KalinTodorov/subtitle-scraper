@@ -77,8 +77,9 @@ sinks:
   #       type: indicator_names
   #       indicators: {type: wdi}
 # How search retrieves: the Retriever, separate from the ingestion Pipeline. Optional —
-# leave it out for semantic search (embed the query, ask the first vector Sink). The section
-# is empty today; later retrieval settings (keyword/hybrid candidates, a reranker) join here.
+# leave it out for semantic search (embed the query, ask the first vector Sink). The mode is
+# chosen per search: `libai search --mode keyword` ranks by exact words (BM25) instead. The
+# section is empty today; later retrieval settings (hybrid candidates, a reranker) join here.
 # retrieval: {}
 # How libai-server answers questions from retrieved Chunks (the library ignores this).
 # The key comes only from OPENROUTER_API_KEY in the environment or .env, never from here.
