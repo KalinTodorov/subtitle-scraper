@@ -117,4 +117,6 @@ uv run ruff check  # lint
 - Config options: [libai.example.yaml](libai.example.yaml) (every option is commented)
 - How it is built: [docs/architecture.md](docs/architecture.md)
 - Why it is built this way: [docs/adr/](docs/adr/)
+- How to scale it: [docs/scaling.md](docs/scaling.md)
+- How to deploy it on AWS (EKS, DynamoDB, Aurora pgvector): [docs/deploy-aws.md](docs/deploy-aws.md)
 - Terms used in the code: [GLOSSARY.md](GLOSSARY.md)

@@ -1,0 +1,142 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 850" width="1200" height="850" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#232F3E"/>
+    </marker>
+    <marker id="arrow-grey" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#7D8998"/>
+    </marker>
+  </defs>
+
+  <rect width="1200" height="850" fill="#FFFFFF"/>
+
+  <!-- Title -->
+  <text x="30" y="40" font-size="22" font-weight="700" fill="#232F3E">LibAI on AWS: target design</text>
+  <text x="30" y="62" font-size="13" fill="#545B64">Load balancer → services on EKS → DynamoDB, with Aurora pgvector for vectors and SQS for ingestion jobs</text>
+
+  <!-- Users -->
+  <rect x="30" y="335" width="140" height="70" rx="10" fill="#F2F3F3" stroke="#232F3E" stroke-width="1.5"/>
+  <text x="100" y="365" font-size="14" font-weight="700" fill="#232F3E" text-anchor="middle">Users</text>
+  <text x="100" y="384" font-size="12" fill="#545B64" text-anchor="middle">browser / CLI</text>
+
+  <!-- VPC -->
+  <rect x="190" y="80" width="630" height="600" rx="12" fill="none" stroke="#248814" stroke-width="1.5" stroke-dasharray="7 5"/>
+  <text x="205" y="102" font-size="13" font-weight="700" fill="#248814">VPC · 3 Availability Zones</text>
+
+  <!-- ALB -->
+  <rect x="215" y="320" width="150" height="100" rx="10" fill="#F1EBFF" stroke="#8C4FFF" stroke-width="2"/>
+  <text x="290" y="348" font-size="14" font-weight="700" fill="#232F3E" text-anchor="middle">Application</text>
+  <text x="290" y="366" font-size="14" font-weight="700" fill="#232F3E" text-anchor="middle">Load Balancer</text>
+  <text x="290" y="386" font-size="11" fill="#545B64" text-anchor="middle">HTTPS · ACM cert</text>
+  <text x="290" y="401" font-size="11" fill="#545B64" text-anchor="middle">public subnets</text>
+
+  <!-- NAT -->
+  <rect x="215" y="585" width="150" height="65" rx="10" fill="#F1EBFF" stroke="#8C4FFF" stroke-width="1.5"/>
+  <text x="290" y="612" font-size="13" font-weight="700" fill="#232F3E" text-anchor="middle">NAT Gateway</text>
+  <text x="290" y="630" font-size="11" fill="#545B64" text-anchor="middle">egress for pods</text>
+
+  <!-- EKS cluster -->
+  <rect x="405" y="115" width="395" height="545" rx="12" fill="#FFF6EE" stroke="#ED7100" stroke-width="2"/>
+  <text x="420" y="138" font-size="14" font-weight="700" fill="#ED7100">Amazon EKS · private subnets</text>
+
+  <!-- web pods -->
+  <rect x="425" y="155" width="355" height="110" rx="8" fill="#FFFFFF" stroke="#ED7100" stroke-width="1.5"/>
+  <text x="440" y="180" font-size="14" font-weight="700" fill="#232F3E">web: libai-server</text>
+  <text x="440" y="200" font-size="12" fill="#545B64">run history · search · answer · inspector · graph</text>
+  <text x="440" y="218" font-size="12" fill="#545B64">Deployment, 2–N pods, HPA on CPU</text>
+  <text x="440" y="236" font-size="12" fill="#545B64">stateless: start a run = send a job to SQS</text>
+  <rect x="710" y="168" width="22" height="16" rx="3" fill="#ED7100"/>
+  <rect x="736" y="168" width="22" height="16" rx="3" fill="#ED7100"/>
+  <rect x="723" y="188" width="22" height="16" rx="3" fill="#ED7100" opacity="0.5"/>
+
+  <!-- worker pods -->
+  <rect x="425" y="300" width="355" height="110" rx="8" fill="#FFFFFF" stroke="#ED7100" stroke-width="1.5"/>
+  <text x="440" y="325" font-size="14" font-weight="700" fill="#232F3E">ingest-worker: the Pipeline</text>
+  <text x="440" y="345" font-size="12" fill="#545B64">fetch → extract → chunk → embed → store</text>
+  <text x="440" y="363" font-size="12" fill="#545B64">Deployment, pulls jobs from SQS</text>
+  <text x="440" y="381" font-size="12" fill="#545B64">KEDA scales 0–N on queue depth</text>
+  <rect x="710" y="313" width="22" height="16" rx="3" fill="#ED7100"/>
+  <rect x="736" y="313" width="22" height="16" rx="3" fill="#ED7100" opacity="0.5"/>
+
+  <!-- model service -->
+  <rect x="425" y="445" width="355" height="110" rx="8" fill="#FFFFFF" stroke="#ED7100" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <text x="440" y="470" font-size="14" font-weight="700" fill="#232F3E">models: embed + rerank (optional)</text>
+  <text x="440" y="490" font-size="12" fill="#545B64">sentence-transformers / cross-encoder</text>
+  <text x="440" y="508" font-size="12" fill="#545B64">GPU node group, or skip it and use</text>
+  <text x="440" y="526" font-size="12" fill="#545B64">a hosted embedding API instead</text>
+
+  <text x="425" y="590" font-size="11" fill="#545B64">Pod Identity → IAM roles per service</text>
+  <text x="425" y="606" font-size="11" fill="#545B64">libai.yaml in a ConfigMap, secrets from Secrets Manager</text>
+
+  <!-- Users -> ALB (request path) -->
+  <line x1="170" y1="370" x2="213" y2="370" stroke="#232F3E" stroke-width="3" marker-end="url(#arrow)"/>
+  <!-- ALB -> web -->
+  <path d="M365,370 L390,370 L390,210 L423,210" fill="none" stroke="#232F3E" stroke-width="3" marker-end="url(#arrow)"/>
+
+  <!-- web -> models (query embed / rerank) -->
+  <path d="M425,250 L415,250 L415,500 L423,500" fill="none" stroke="#7D8998" stroke-width="1.5" marker-end="url(#arrow-grey)"/>
+  <!-- worker -> models (embed batches) -->
+  <line x1="602" y1="410" x2="602" y2="443" stroke="#7D8998" stroke-width="1.5" marker-end="url(#arrow-grey)"/>
+  <text x="610" y="432" font-size="11" fill="#545B64">embed batches</text>
+
+  <!-- EKS -> NAT -> internet -->
+  <line x1="405" y1="625" x2="367" y2="625" stroke="#7D8998" stroke-width="1.5" marker-end="url(#arrow-grey)"/>
+  <line x1="290" y1="650" x2="290" y2="718" stroke="#7D8998" stroke-width="1.5" marker-end="url(#arrow-grey)"/>
+
+  <!-- Internet -->
+  <rect x="190" y="720" width="630" height="60" rx="10" fill="#F2F3F3" stroke="#7D8998" stroke-width="1.5"/>
+  <text x="505" y="745" font-size="13" font-weight="700" fill="#232F3E" text-anchor="middle">Internet</text>
+  <text x="505" y="765" font-size="12" fill="#545B64" text-anchor="middle">World Bank APIs (sources) · OpenRouter (answers) · Hugging Face (model weights)</text>
+
+  <!-- data bus -->
+  <line x1="780" y1="200" x2="834" y2="200" stroke="#232F3E" stroke-width="3"/>
+  <line x1="780" y1="350" x2="834" y2="350" stroke="#232F3E" stroke-width="2"/>
+  <line x1="834" y1="150" x2="834" y2="490" stroke="#232F3E" stroke-width="2"/>
+  <line x1="834" y1="150" x2="858" y2="150" stroke="#232F3E" stroke-width="3" marker-end="url(#arrow)"/>
+  <line x1="834" y1="235" x2="858" y2="235" stroke="#232F3E" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="834" y1="320" x2="858" y2="320" stroke="#232F3E" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="834" y1="410" x2="858" y2="410" stroke="#232F3E" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="834" y1="490" x2="858" y2="490" stroke="#232F3E" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- Data layer -->
+  <rect x="848" y="80" width="325" height="600" rx="12" fill="none" stroke="#3B48CC" stroke-width="1.5" stroke-dasharray="7 5"/>
+  <text x="863" y="102" font-size="13" font-weight="700" fill="#3B48CC">Data layer</text>
+
+  <rect x="860" y="112" width="300" height="78" rx="8" fill="#ECEEFC" stroke="#3B48CC" stroke-width="2.5"/>
+  <text x="875" y="137" font-size="14" font-weight="700" fill="#232F3E">Amazon DynamoDB</text>
+  <text x="875" y="156" font-size="12" fill="#545B64">StateStore: record state, run events,</text>
+  <text x="875" y="173" font-size="12" fill="#545B64">the one-run-at-a-time lock</text>
+
+  <rect x="860" y="205" width="300" height="60" rx="8" fill="#FDEAF3" stroke="#E7157B" stroke-width="2"/>
+  <text x="875" y="230" font-size="14" font-weight="700" fill="#232F3E">Amazon SQS</text>
+  <text x="875" y="249" font-size="12" fill="#545B64">ingest jobs + dead-letter queue</text>
+
+  <rect x="860" y="280" width="300" height="80" rx="8" fill="#ECEEFC" stroke="#3B48CC" stroke-width="2"/>
+  <text x="875" y="305" font-size="14" font-weight="700" fill="#232F3E">Aurora PostgreSQL + pgvector</text>
+  <text x="875" y="324" font-size="12" fill="#545B64">vector Sink: Chunks, vectors, keyword</text>
+  <text x="875" y="341" font-size="12" fill="#545B64">index · writer + read replicas</text>
+
+  <rect x="860" y="375" width="300" height="70" rx="8" fill="#ECEEFC" stroke="#3B48CC" stroke-width="2"/>
+  <text x="875" y="400" font-size="14" font-weight="700" fill="#232F3E">Neo4j (AuraDB or StatefulSet)</text>
+  <text x="875" y="419" font-size="12" fill="#545B64">graph Sink: Records, Countries, Topics</text>
+
+  <rect x="860" y="460" width="300" height="60" rx="8" fill="#EAF5E6" stroke="#3F8624" stroke-width="2"/>
+  <text x="875" y="485" font-size="14" font-weight="700" fill="#232F3E">Amazon S3</text>
+  <text x="875" y="504" font-size="12" fill="#545B64">downloaded PDFs, index snapshots</text>
+
+  <rect x="860" y="545" width="300" height="120" rx="8" fill="#F2F3F3" stroke="#7D8998" stroke-width="1.5"/>
+  <text x="875" y="570" font-size="13" font-weight="700" fill="#232F3E">Platform</text>
+  <text x="875" y="590" font-size="12" fill="#545B64">ECR: container images</text>
+  <text x="875" y="608" font-size="12" fill="#545B64">Secrets Manager: API keys, DB passwords</text>
+  <text x="875" y="626" font-size="12" fill="#545B64">CloudWatch: logs, metrics, alarms</text>
+  <text x="875" y="644" font-size="12" fill="#545B64">IAM: one role per service</text>
+
+  <!-- Legend -->
+  <line x1="30" y1="815" x2="70" y2="815" stroke="#232F3E" stroke-width="3"/>
+  <text x="78" y="819" font-size="12" fill="#545B64">request path</text>
+  <line x1="180" y1="815" x2="220" y2="815" stroke="#7D8998" stroke-width="1.5"/>
+  <text x="228" y="819" font-size="12" fill="#545B64">internal / egress calls</text>
+  <rect x="380" y="807" width="30" height="16" rx="3" fill="none" stroke="#ED7100" stroke-dasharray="5 4"/>
+  <text x="418" y="819" font-size="12" fill="#545B64">optional</text>
+  <text x="500" y="819" font-size="12" fill="#545B64">DynamoDB, SQS and S3 are reached from the VPC through VPC endpoints; Aurora sits in private DB subnets.</text>
+</svg>
