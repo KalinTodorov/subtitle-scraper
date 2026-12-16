@@ -15,7 +15,8 @@ score is a relevance from 0 to 1 (sentence-transformers applies a sigmoid).
 
 The model loads on the first rerank, not when the Reranker is opened: the
 Pipeline opens it with its other components for ingestion too, which never
-reranks, and loading reads hundreds of megabytes. Closing releases it.
+reranks, and loading reads hundreds of megabytes. Closing releases it, so keep
+the Pipeline open across searches: each `search_sync()` call loads it again.
 """
 
 from __future__ import annotations
@@ -59,11 +60,14 @@ class CrossEncoderReranker(BaseComponent[CrossEncoderRerankerConfig]):
 
     async def close(self) -> None:
         self._model = None
+        # A fresh lock: the next use may be on another event loop (search_sync runs each
+        # call on its own), and a lock that has waited is bound to the loop it waited on.
+        self._loading = asyncio.Lock()
 
     async def rerank(self, query: str, hits: Sequence[SearchHit], k: int) -> Sequence[SearchHit]:
         if not hits:
             return []
-        model = await self._loaded()
+        model = await self._load_model()
         pairs = [(query, hit.chunk.text) for hit in hits]
         scores = await asyncio.to_thread(self._predict, model, pairs)
         rescored = [
@@ -72,7 +76,8 @@ class CrossEncoderReranker(BaseComponent[CrossEncoderRerankerConfig]):
         # sorted() is stable: equal scores keep the order retrieval gave them.
         return sorted(rescored, key=lambda hit: hit.score, reverse=True)[:k]
 
-    async def _loaded(self) -> Any:
+    async def _load_model(self) -> Any:
+        """The model, loaded the first time it is asked for."""
         async with self._loading:
             if self._model is None:
                 self._model = await asyncio.to_thread(self._library.CrossEncoder, self.config.model)

@@ -276,8 +276,8 @@ def _build_retriever(
     except ValidationError as exc:
         raise ConfigError(f"retrieval: {exc}") from exc
     reranker = None if config.reranker is None else RERANKERS.create(config.reranker)
-    own = RetrievalConfig.model_validate(config.model_dump(exclude={"reranker"}))
-    return Retriever(embedder=embedder, sinks=sinks, config=own, reranker=reranker)
+    retrieval = RetrievalConfig.model_validate(config.model_dump(exclude={"reranker"}))
+    return Retriever(embedder=embedder, sinks=sinks, config=retrieval, reranker=reranker)
 
 
 # -- the config file ----------------------------------------------------------

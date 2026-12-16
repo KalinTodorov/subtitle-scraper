@@ -121,9 +121,9 @@ class Pipeline:
     # -- lifecycle ---------------------------------------------------------
 
     def _components(self) -> list[object]:
-        # The Retriever's Reranker is its own, not shared like its Embedder and Sinks,
-        # so the Pipeline opens it too: search must find it open.
-        reranker = self.retriever.reranker if self.retriever is not None else None
+        # What the Retriever owns (its Reranker) is not shared like its Embedder and
+        # Sinks, so the Pipeline opens it too: search must find it open.
+        retriever = [] if self.retriever is None else self.retriever.owned_components()
         return [
             *self.connectors,
             self.extractor,
@@ -131,7 +131,7 @@ class Pipeline:
             self.embedder,
             *self.sinks,
             self.state,
-            *([] if reranker is None else [reranker]),
+            *retriever,
         ]
 
     async def __aenter__(self) -> Self:
@@ -539,8 +539,9 @@ class Pipeline:
 
         The Retriever answers: the one the factory built from `retrieval:`, or,
         without one, a default over this Pipeline's current Embedder and Sinks.
-        The Pipeline opens its own components for the call; the Retriever searches.
-        A Retriever injected over other components must already have them open.
+        The Pipeline opens its own components for the call, and what its Retriever
+        owns (its Reranker); the Retriever searches. A Retriever injected over other
+        components must already have those open.
         Without a `mode`, the Retriever chooses: hybrid when a Sink searches by
         keyword, semantic otherwise.
         """

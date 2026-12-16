@@ -99,8 +99,8 @@ class Retriever:
     here, so enter such a Retriever yourself only when the Pipeline is not open
     (entering it twice would open the same components twice). A Retriever you
     build over other components owns them: open it, or open them, before search.
-    The Reranker is the Retriever's alone; a Pipeline opens its Retriever's
-    Reranker with its own components.
+    The Reranker is the Retriever's alone (`owned_components()`); a Pipeline opens
+    it with its own components, so do not also enter a Retriever you hand to one.
     """
 
     def __init__(
@@ -137,9 +137,12 @@ class Retriever:
             await stack.aclose()
 
     def components(self) -> list[object]:
-        """What this Retriever opens: its Embedder, its Sinks and its Reranker, if any."""
-        reranker = [] if self.reranker is None else [self.reranker]
-        return [self.embedder, *self.sinks, *reranker]
+        """What this Retriever opens: its Embedder, its Sinks and what it owns."""
+        return [self.embedder, *self.sinks, *self.owned_components()]
+
+    def owned_components(self) -> list[object]:
+        """What this Retriever has that a Pipeline it serves does not: its Reranker, if any."""
+        return [] if self.reranker is None else [self.reranker]
 
     # -- retrieval ---------------------------------------------------------
 

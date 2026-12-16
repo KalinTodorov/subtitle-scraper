@@ -117,8 +117,8 @@ but now delegate: the Pipeline opens its components and hands the query to its R
 Embedder when `concurrency > 1`), reading the optional `retrieval:` section. A Pipeline built
 directly, without a Retriever, searches through a default one over its current Embedder and
 Sinks. Either way the search logic lives in the Retriever, so retrieval features plug into it
-instead of growing the Pipeline. The `retrieval:` section holds the
-hybrid and reranking settings — the mode is chosen per search, not in the file — and an unknown key is a
+instead of growing the Pipeline. The `retrieval:` section holds the hybrid and reranking
+settings — the mode is chosen per search, not in the file — and an unknown key is a
 `ConfigError`.
 
 Like the components it uses, the Retriever is an async context manager that opens its Embedder and
@@ -138,10 +138,15 @@ holds) for tests, and `CrossEncoderReranker` (`rerankers/cross_encoder.py`, sent
 `CrossEncoder`, default `cross-encoder/mmarco-mMiniLMv2-L12-H384-v1`, multilingual).
 
 The Reranker belongs to the Retriever alone, unlike the Embedder and Sinks it shares with the
-Pipeline, so the Pipeline adds its Retriever's Reranker to the components it opens. That means
-ingestion opens it too, which never reranks; so `CrossEncoderReranker` loads its model on the
-first rerank (under a lock, so concurrent first searches load it once), not on open, and
-closing releases it. The Embedder loads on open instead, since every run uses it.
+Pipeline, so the Pipeline opens what its Retriever owns (`Retriever.owned_components()`, the
+Reranker) with its own components — an injected Retriever's too, so do not also enter a
+Retriever you hand to a Pipeline. That means ingestion opens it, which never reranks; so
+`CrossEncoderReranker` loads its model on the first rerank (under a lock, so concurrent first
+searches load it once), not on open, and closing releases it. The Embedder loads on open
+instead, since every run uses it. Either way a model stays loaded only while its owner is
+open: `search_sync()`, or `search()` on a Pipeline not entered, opens and closes the
+components for the one call, so each such call loads the models again. Keep the Pipeline (or
+Retriever) open across searches, as the server does.
 
 ### Inspecting one Record (ticket 23, ADR 0013)
 
@@ -497,9 +502,9 @@ default 60: the fusion constant) — and builds the Retriever from the same Embe
 the Pipeline gets; leaving the section out keeps the defaults. It may also hold a `reranker`
 section, built from its own `Registry` of Rerankers (`fake`, `cross_encoder`) like the `neo4j`
 Sink's `mentions`, and `rerank_candidates` (positive, default 20: how many Chunks the Reranker
-re-scores, at least `k`); without a `reranker`, search does not rerank. The mode is chosen per search
-(`search(..., mode=SearchMode.HYBRID)`, `libai search --mode hybrid`), not in the file. An unknown key is a `ConfigError`, so a typo
-is caught rather than ignored.
+re-scores, at least `k`); without a `reranker`, search does not rerank. The mode is chosen
+per search (`search(..., mode=SearchMode.HYBRID)`, `libai search --mode hybrid`), not in the
+file. An unknown key is a `ConfigError`, so a typo is caught rather than ignored.
 
 An `answerer:` section configures the server's Answerer. `PipelineConfig` keeps it so that one
 file configures both, but the library never reads it: `libai_server/config.py` builds it (ADR 0005).
@@ -560,6 +565,7 @@ manager (as the Pipeline does) and closes it afterwards. Checks run their async 
 | `EmbedderContract` | `embedder`; optionally `tolerance` | vectors have `identity.dimensions`; a batch gives one vector per text, in order; an empty batch gives none |
 | `SinkContract` | `sink`; optionally `dimensions`, `holds_vectors` | replacing a Record twice leaves one copy of its Chunks; replacing with fewer (or no) Chunks removes the rest; other Records are untouched; a write from another embedder is refused (unless `holds_vectors = False`: a Sink with no vectors is bound to no embedder); if `RecordAware`, `replace_record` replaces the same way; if `Inspectable`, `chunks(key)` gives back exactly what was written, filter fields included, and nothing once removed; if `Explorable`, a Record's neighbourhood holds it as a node once written and is None before and once removed; if `Searchable`, search returns at most `k` hits, best first, keeps only what the filters allow (before taking `k`), and refuses a query from another embedder |
 | `KeywordSearchableContract` | `sink` (a Sink that is also KeywordSearchable); optionally `dimensions` | an exact term ranks its Chunk first, case-insensitively, hits best first; at most `k` hits; only what the filters allow, before taking `k`; a query no Chunk matches (or a blank one) returns no hits; a rare word outweighs a common one (IDF); a short Chunk beats a long one holding the word once (length normalisation) |
+| `RerankerContract` | `reranker` | every hit returned holds a Chunk it was given, unchanged, none twice; `min(k, len(hits))` hits; the Chunk that answers the query comes first, whatever its retrieval rank, and hits are best first; no hits give none |
 | `StateStoreContract` | `state_store` | put then get round-trips, with the Record and its metadata; an unknown Record has no state; a later put wins; the same source id in two Sources stays apart; `keys` lists one Source's Records only; a deleted Record is gone and deleting an unknown one is no error; events come back per run in the order added, with every field and any character; runs are listed oldest first |
 
 A few rules the checks assume:
