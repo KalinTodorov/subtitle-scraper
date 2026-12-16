@@ -81,7 +81,8 @@ sinks:
 # semantic|keyword|hybrid`); without one it is hybrid when a Sink searches by keyword (the
 # memory and pgvector Sinks do), semantic otherwise. Hybrid asks each mode for its
 # candidates (at least the k asked for) and fuses the two lists by rank (Reciprocal Rank
-# Fusion) with rrf_k.
+# Fusion) with rrf_k. Graph expansion (`libai search --expand`, needs a neo4j Sink) adds
+# the best Chunk of at most related_records Records the graph relates to the ones found.
 # A reranker re-scores the top rerank_candidates Chunks of any mode, reading the query and
 # each Chunk together, and returns its best k (cross_encoder needs
 # libai[sentence-transformers]; its model, about 470 MB, downloads on the first search):
@@ -90,6 +91,7 @@ sinks:
 #   keyword_candidates: 20
 #   rrf_k: 60
 #   rerank_candidates: 20
+#   related_records: 5
 #   reranker:
 #     type: cross_encoder
 #     model: cross-encoder/mmarco-mMiniLMv2-L12-H384-v1

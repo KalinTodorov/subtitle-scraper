@@ -5,9 +5,11 @@ embeds the query with the configured Embedder, then asks the first Searchable
 Sink for the nearest Chunks; in keyword mode it asks the first KeywordSearchable
 Sink for the Chunks whose words match, with no embedder involved; in hybrid mode
 it does both and fuses the two candidate lists by rank (Reciprocal Rank Fusion).
-Given a Reranker, it then re-scores the top candidates of whichever mode ran and
-returns the Reranker's best. The Pipeline delegates its search helpers here, so
-retrieval features plug into the Retriever instead of growing the Pipeline.
+Asked to expand, it follows a graph Sink from the Records of the top hits to
+related Records and adds the best Chunk of each (ADR 0014). Given a Reranker, it
+then re-scores the candidates, found and added alike, and returns its best. The
+Pipeline delegates its search helpers here, so retrieval features plug into the
+Retriever instead of growing the Pipeline.
 
 Like the components it uses, the Retriever is an async context manager that
 opens its Embedder, Sinks and Reranker. `search()` assumes they are already open (the
@@ -29,8 +31,10 @@ from libai.core import (
     Chunk,
     ComponentConfig,
     Embedder,
+    Expandable,
     KeywordSearchable,
     RecordKey,
+    RelatedRecord,
     Reranker,
     Searchable,
     SearchFilters,
@@ -54,7 +58,8 @@ class RetrievalConfig(ComponentConfig):
     then fuses the two lists by rank with the constant `rrf_k`. 60 is the value
     the RRF paper (Cormack et al., 2009) found robust. With a Reranker, the
     search gathers `rerank_candidates` Chunks (at least `k`) for it to re-score;
-    without one, `rerank_candidates` is unused. An unknown key is an error
+    without one, `rerank_candidates` is unused. Graph expansion adds at most
+    `related_records` Records, one Chunk each. An unknown key is an error
     rather than a silent typo.
     """
 
@@ -62,6 +67,7 @@ class RetrievalConfig(ComponentConfig):
     keyword_candidates: PositiveInt = 20
     rrf_k: NonNegativeInt = 60
     rerank_candidates: PositiveInt = 20
+    related_records: PositiveInt = 5
 
 
 def reciprocal_rank_fusion(rankings: Sequence[Sequence[SearchHit]], rrf_k: int) -> list[SearchHit]:
@@ -169,6 +175,11 @@ class Retriever:
             return SearchMode.HYBRID
         return SearchMode.SEMANTIC
 
+    @property
+    def can_expand(self) -> bool:
+        """Whether a Sink can say which Records are related (a graph), for `expand`."""
+        return any(isinstance(sink, Expandable) for sink in self.sinks)
+
     async def search(
         self,
         query: str,
@@ -177,6 +188,7 @@ class Retriever:
         mode: SearchMode | None = None,
         *,
         rerank: bool | None = None,
+        expand: bool = False,
     ) -> Sequence[SearchHit]:
         """The `k` Chunks that best answer `query`, best first, among those `filters` keeps.
 
@@ -191,6 +203,14 @@ class Retriever:
         True insists on reranking (SearchUnavailableError without a Reranker),
         None reranks when there is a Reranker. Each hit says which searches found
         it (`found_by`), reranked or not.
+
+        `expand` follows the first Expandable Sink (a graph) from the Records of
+        the top `k` hits to at most `related_records` related Records the search
+        did not find, and adds the best Chunk of each by the same mode and
+        filters, marked with how it is related (`related`); a related Record
+        with no such Chunk adds nothing. Reranked, they compete with the found
+        Chunks for the `k`; not reranked, they follow the `k`, strongest link
+        first. Without an Expandable Sink it raises SearchUnavailableError.
         The components must be open: enter the Retriever, or open them
         yourself, as the Pipeline does before it delegates here.
         """
@@ -199,15 +219,58 @@ class Retriever:
             raise SearchUnavailableError(
                 "This Retriever cannot rerank: no Reranker is configured under retrieval"
             )
-        if self.reranker is None or rerank is False:
-            return await self._candidates(query, k, filters, mode)
-        candidates = await self._candidates(
-            query, max(k, self.config.rerank_candidates), filters, mode
-        )
-        found_by = {_identity(hit): hit.found_by for hit in candidates}
-        reranked = await self.reranker.rerank(query, candidates, k)
-        # A Reranker keeps each Chunk but need not keep what found it.
-        return [hit.model_copy(update={"found_by": found_by[_identity(hit)]}) for hit in reranked]
+        graph = self._graph() if expand else None  # fail before searching if there is none
+        reranker = None if rerank is False else self.reranker
+        wanted = k if reranker is None else max(k, self.config.rerank_candidates)
+        candidates = list(await self._candidates(query, wanted, filters, mode))
+        if graph is not None:
+            candidates += await self._expansion(graph, query, k, filters, mode, candidates)
+        if reranker is None:
+            return candidates
+        found = {_identity(hit): hit for hit in candidates}
+        reranked = await reranker.rerank(query, candidates, k)
+        # A Reranker keeps each Chunk but need not keep what found it, nor how it is related.
+        return [
+            hit.model_copy(
+                update={
+                    "found_by": found[_identity(hit)].found_by,
+                    "related": found[_identity(hit)].related,
+                }
+            )
+            for hit in reranked
+        ]
+
+    async def _expansion(
+        self,
+        graph: Expandable,
+        query: str,
+        k: int,
+        filters: SearchFilters | None,
+        mode: SearchMode,
+        candidates: Sequence[SearchHit],
+    ) -> list[SearchHit]:
+        """The best Chunk of each Record the graph relates to the top `k` candidates'."""
+        seeds = list(dict.fromkeys(hit.chunk.key for hit in candidates[:k]))
+        if not seeds:
+            return []
+        held = {hit.chunk.key for hit in candidates}
+        filters = filters or SearchFilters()
+        # The graph knows nothing of the candidates past the seeds: ask for enough
+        # that the ones it names again still leave `related_records`.
+        asked = await graph.related(seeds, self.config.related_records + len(held) - len(seeds))
+        # Searching one Record replaces the filter's own `records`: keep within it here.
+        allowed = [r for r in asked if not filters.records or r.key in filters.records]
+        related = [r for r in allowed if r.key not in held][: self.config.related_records]
+        best = await asyncio.gather(*(self._best_chunk(query, r, filters, mode) for r in related))
+        return [hit for hit in best if hit is not None]
+
+    async def _best_chunk(
+        self, query: str, related: RelatedRecord, filters: SearchFilters, mode: SearchMode
+    ) -> SearchHit | None:
+        """The related Record's Chunk that best answers `query` by `mode`, if any does."""
+        only_it = filters.model_copy(update={"records": [related.key]})
+        hits = await self._candidates(query, 1, only_it, mode)
+        return hits[0].model_copy(update={"related": related}) if hits else None
 
     async def _candidates(
         self, query: str, k: int, filters: SearchFilters | None, mode: SearchMode
@@ -251,6 +314,15 @@ class Retriever:
             "This Retriever cannot search: none of the configured Sinks supports search"
         )
 
+    def _graph(self) -> Expandable:
+        for sink in self.sinks:
+            if isinstance(sink, Expandable):
+                return sink
+        raise SearchUnavailableError(
+            "This Retriever cannot expand through a graph: none of the configured Sinks"
+            " can say which Records are related (Expandable)"
+        )
+
     def _keyword_index(self) -> KeywordSearchable:
         for sink in self.sinks:
             if isinstance(sink, KeywordSearchable):
@@ -270,9 +342,10 @@ class Retriever:
         mode: SearchMode | None = None,
         *,
         rerank: bool | None = None,
+        expand: bool = False,
     ) -> Sequence[SearchHit]:
         """`search()` for callers without an event loop, opening the components for the call."""
-        return asyncio.run(self._search_opened(query, k, filters, mode, rerank))
+        return asyncio.run(self._search_opened(query, k, filters, mode, rerank, expand))
 
     async def _search_opened(
         self,
@@ -281,6 +354,7 @@ class Retriever:
         filters: SearchFilters | None,
         mode: SearchMode | None,
         rerank: bool | None,
+        expand: bool,
     ) -> Sequence[SearchHit]:
         async with self:
-            return await self.search(query, k, filters, mode, rerank=rerank)
+            return await self.search(query, k, filters, mode, rerank=rerank, expand=expand)

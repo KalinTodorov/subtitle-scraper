@@ -1,11 +1,19 @@
 """The CLI: `libai ingest` then `libai search`, as two separate invocations."""
 
+import asyncio
 from pathlib import Path
 
 import pytest
-from test_retrieval import GRANT_QUERY, GRANT_TEXTS
+from test_filtered_search import Catalog
+from test_retrieval import GRANT_QUERY, GRANT_TEXTS, ROAD_TEXTS, Graph, fill
 
+from libai.chunkers.fixed import FixedSizeChunker, FixedSizeChunkerConfig
 from libai.cli import main
+from libai.embedders.fake import FakeEmbedder, FakeEmbedderConfig
+from libai.extractors.text import TextExtractor, TextExtractorConfig
+from libai.pipeline import Pipeline
+from libai.sinks.memory import MemorySink, MemorySinkConfig
+from libai.state.memory import MemoryStateStore, MemoryStateStoreConfig
 
 FIXTURES = Path(__file__).parent / "fixtures" / "docs"
 
@@ -305,3 +313,45 @@ def test_retry_of_an_unknown_run_exits_with_an_error(
 ) -> None:
     assert main(["retry", "--config", str(corrupt_config), "no-such-run"]) == 1
     assert "no-such-run" in capsys.readouterr().err
+
+
+def test_search_expand_says_what_brought_each_related_hit_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pipeline = expanding_pipeline()
+    monkeypatch.setattr("libai.cli.build_pipeline", lambda path: pipeline)
+
+    assert main(["search", "--expand", "-k", "1", "rural roads markets"]) == 0
+
+    out = capsys.readouterr().out
+    assert "1. " in out and "docs:roads" in out
+    assert "2. " in out and "docs:port" in out
+    assert "related to docs:roads through Report R1" in out
+
+
+def test_search_expand_without_a_graph_says_it_cannot(
+    config_file: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["search", "--config", str(config_file), "--expand", "roads"]) == 1
+
+    assert "cannot expand" in capsys.readouterr().err
+
+
+def expanding_pipeline() -> Pipeline:
+    """A Pipeline over ROAD_TEXTS whose graph relates `port` to `roads` through Report R1."""
+    embedder = FakeEmbedder(FakeEmbedderConfig())
+    sink = MemorySink(MemorySinkConfig())
+    asyncio.run(_filled(sink, embedder))
+    return Pipeline(
+        connectors=[Catalog()],
+        extractor=TextExtractor(TextExtractorConfig()),
+        chunker=FixedSizeChunker(FixedSizeChunkerConfig(size=200, overlap=0)),
+        embedder=embedder,
+        sinks=[sink, Graph({("roads", "port"): ("R1", 0.5)})],
+        state=MemoryStateStore(MemoryStateStoreConfig()),
+    )
+
+
+async def _filled(sink: MemorySink, embedder: FakeEmbedder) -> None:
+    async with embedder, sink:
+        await fill(sink, embedder, ROAD_TEXTS)

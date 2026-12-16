@@ -22,6 +22,7 @@ from libai.core import (
     EmbeddedChunk,
     EmbedderIdentity,
     FilterFields,
+    GraphNode,
     Position,
     Provenance,
     Record,
@@ -403,3 +404,64 @@ async def test_a_record_the_graph_does_not_hold_has_no_neighbourhood(sink: Neo4j
         await sink.replace_record(KENYA_ROADS, chunks_of(KENYA_ROADS, "text"))
         await sink.replace(KENYA_ROADS.key, [])
         assert await sink.neighbourhood(KENYA_ROADS.key) is None
+
+
+# -- Records related to others, for graph expansion ------------------------------
+
+
+async def test_related_records_share_a_report_project_or_topic_narrowest_first(
+    sink: Neo4jSink,
+) -> None:
+    same_report = document("2", report_number="PAD123", topics=["Transport"])
+    same_project = document("3", project_ids=["P163980"], report_number="WPS1")
+    same_topic = document("4", topics=["Transport"], report_number="WPS2")
+    same_country_only = document("5", countries=["Kenya"], report_number="WPS3")
+    async with sink:
+        for record in (KENYA_ROADS, same_report, same_project, same_topic, same_country_only):
+            await sink.replace_record(record, chunks_of(record, "text"))
+        related = await sink.related([KENYA_ROADS.key], limit=10)
+
+    assert [r.key.source_id for r in related] == ["2", "3", "4"], "a Country is not followed"
+    # Report PAD123 has 2 Records (1/2), Transport 3 (1/3): Document 2 shares both.
+    assert related[0].weight == pytest.approx(1 / 2 + 1 / 3)
+    assert related[0].via == GraphNode(kind="Report", name="PAD123"), "its narrowest link"
+    assert related[1].via == GraphNode(kind="Project", name="P163980")
+    assert related[2].via == GraphNode(kind="Topic", name="Transport")
+    assert {r.seed for r in related} == {KENYA_ROADS.key}
+
+
+async def test_related_records_leave_out_the_seeds_and_keep_to_the_limit(
+    sink: Neo4jSink,
+) -> None:
+    volumes = [document(str(n), report_number="PAD123") for n in range(2, 6)]
+    async with sink:
+        for record in (KENYA_ROADS, *volumes):
+            await sink.replace_record(record, chunks_of(record, "text"))
+        related = await sink.related([KENYA_ROADS.key, volumes[0].key], limit=2)
+
+    assert len(related) == 2
+    assert {r.key for r in related} <= {v.key for v in volumes[1:]}, "no seed is related"
+
+
+async def test_a_document_is_related_to_the_record_of_an_indicator_it_mentions(
+    neo4j_server: tuple[str, str, str], graph: Driver
+) -> None:
+    sink = indicator_sink(neo4j_server)
+    async with make_wdi_connector(FakeWdiApi()) as wdi:
+        indicators = [record async for record in wdi.fetch()]
+    async with sink:
+        for record in indicators:
+            await sink.replace_record(record, chunks_of(record, "definition"))
+        await sink.replace_record(
+            AGRICULTURE, chunks_of(AGRICULTURE, "See AG.LND.AGRI.K2 for the land area.")
+        )
+        related = await sink.related([AGRICULTURE.key], limit=10)
+
+    assert [(r.key, r.via) for r in related] == [
+        (indicators[2].key, GraphNode(kind="Indicator", name="AG.LND.AGRI.K2"))
+    ]
+
+
+async def test_a_record_the_graph_does_not_hold_has_no_related_records(sink: Neo4jSink) -> None:
+    async with sink:
+        assert await sink.related([KENYA_ROADS.key], limit=5) == []

@@ -94,9 +94,21 @@ the same version with `uv version X.Y.Z`, commit, then tag `vX.Y.Z` and push the
   `search(..., rerank=False)` skips the configured Reranker for one search, and
   `rerank=True` raises `SearchUnavailableError` without one. `Pipeline.active_retriever` is
   the Retriever its search answers through, to ask what a search does by default.
-- The search playground's mode switch: semantic, keyword, hybrid, or hybrid reranked.
-  Each hit shows its score, what that score means in the chosen mode, and which searches
-  found it. The filters apply in every mode.
+- The search playground's mode switch (semantic, keyword or hybrid) and, apart from it, a
+  rerank checkbox: reranking is a step after any mode, not a mode of its own. Each hit
+  shows its score, what that score means in the chosen search, and which searches found it.
+  The filters apply in every mode, reranked or not.
+- Graph expansion (ADR 0014): `search(..., expand=True)` follows a graph Sink from the
+  Records of the top hits to Records that share a Report, Project, Topic or Indicator with
+  them, and adds the best Chunk of each, by the same mode and filters, before any
+  reranking. Each such `SearchHit` says how it is related (`related`: a `RelatedRecord`).
+  `libai search --expand`, an "Expand through the graph" checkbox in the search
+  playground, and `related_records` (default 5) under `retrieval`.
+- An optional `Expandable` Sink Protocol (`related(keys, limit)`), implemented by the
+  Neo4j Sink: a shared node weighs 1 / its number of Records; Countries are not followed.
+  `Retriever.can_expand` says whether a Sink can.
+- `SearchFilters.records`: only the Chunks of these Records. The memory and pgvector Sinks
+  honour it, and `SinkContract` checks it.
 
 ### Changed
 

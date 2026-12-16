@@ -65,8 +65,12 @@ A destination that holds indexed **Chunks** or the relationships between Records
 _Avoid_: index (one kind of Sink), store, target
 
 **Retriever**:
-The part that turns a query into ranked **Chunks**: in semantic mode with the configured Embedder and the first Searchable **Sink**, in keyword mode with the first KeywordSearchable Sink (exact words, BM25, no Embedder); in hybrid mode with both, their candidate lists fused by rank (Reciprocal Rank Fusion). Hybrid is its default mode when a Sink searches by keyword. Given a **Reranker**, it re-scores the top candidates of whichever mode ran (unless a search asks it not to). Each hit it returns says which searches found its Chunk: semantic, keyword or both. It is separate from the Pipeline, which ingests; the Pipeline's search helpers delegate to it.
+The part that turns a query into ranked **Chunks**: in semantic mode with the configured Embedder and the first Searchable **Sink**, in keyword mode with the first KeywordSearchable Sink (exact words, BM25, no Embedder); in hybrid mode with both, their candidate lists fused by rank (Reciprocal Rank Fusion). Hybrid is its default mode when a Sink searches by keyword. Asked to, it widens the candidates by **Graph Expansion** first. Given a **Reranker**, it re-scores the top candidates of whichever mode ran (unless a search asks it not to). Each hit it returns says which searches found its Chunk: semantic, keyword or both. It is separate from the Pipeline, which ingests; the Pipeline's search helpers delegate to it.
 _Avoid_: search engine, query engine
+
+**Graph Expansion**:
+A step of a search, after any mode and before the **Reranker**: from the **Records** of the top hits, follow the graph to Records that share a **Report**, Project, Topic or **Indicator** with them, and add the best **Chunk** of each for the query. Each added hit says which found Record it is related to and through which node. A narrow shared node (a Report of two volumes) counts more than a wide one (a Topic of forty Documents); Countries are not followed.
+_Avoid_: graph search, GraphRAG (the wider family of techniques), graph mode (it is not a mode)
 
 **Reranker**:
 What re-scores the few candidate **Chunks** a **Retriever** found, reading the query and each Chunk together (a cross-encoder), and returns the best of them. It only reorders and cuts: it never adds a Chunk retrieval did not find.

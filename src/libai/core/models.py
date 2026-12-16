@@ -186,9 +186,11 @@ class SearchFilters(Frozen):
 
     A list allows any of its values; an empty list (the default) allows
     everything. The date range includes both ends, and a Chunk with no date
-    never matches a range.
+    never matches a range. `records` keeps only the Chunks of those Records, as
+    graph expansion asks for the best Chunk of each Record it brings in.
     """
 
+    records: Sequence[RecordKey] = ()
     sources: Sequence[str] = ()
     countries: Sequence[str] = ()
     languages: Sequence[str] = ()
@@ -199,7 +201,8 @@ class SearchFilters(Frozen):
     def matches(self, chunk: Chunk) -> bool:
         fields = chunk.filters
         return (
-            _allows(self.sources, chunk.key.source)
+            _allows(self.records, chunk.key)
+            and _allows(self.sources, chunk.key.source)
             and _allows(self.countries, fields.country)
             and _allows(self.languages, fields.language)
             and _allows(self.document_types, fields.document_type)
@@ -207,7 +210,7 @@ class SearchFilters(Frozen):
         )
 
 
-def _allows(allowed: Sequence[str], value: str | None) -> bool:
+def _allows[T](allowed: Sequence[T], value: T | None) -> bool:
     return not allowed or value in allowed
 
 
@@ -234,11 +237,14 @@ class SearchHit(Frozen):
     score, a fused RRF score, or a Reranker's. `found_by` holds the searches
     whose candidates held the Chunk, semantic, keyword or both (never hybrid,
     which is the two fused). A Sink leaves it empty; the Retriever fills it in.
+    `related` is set on a hit graph expansion brought in: how the graph links
+    its Record to a Record the search found. A hit the mode found has None.
     """
 
     chunk: Chunk
     score: float
     found_by: frozenset[SearchMode] = frozenset()
+    related: RelatedRecord | None = None
 
 
 class RecordStatus(StrEnum):
@@ -367,3 +373,19 @@ class Neighbourhood(Frozen):
     key: RecordKey
     nodes: tuple[GraphNode, ...]
     links: tuple[GraphLink, ...]
+
+
+class RelatedRecord(Frozen):
+    """A Record a graph links to Records a search found, and how (ADR 0014).
+
+    `seed` is the found Record it is most strongly linked to and `via` the
+    shared node that links them (a Report, Project, Topic or Indicator).
+    `weight` is how strongly it is linked to all the seeds: each shared node
+    counts 1 / the number of Records linked to it, so a Report of two volumes
+    weighs more than a Topic of forty Documents.
+    """
+
+    key: RecordKey
+    seed: RecordKey
+    via: GraphNode
+    weight: float

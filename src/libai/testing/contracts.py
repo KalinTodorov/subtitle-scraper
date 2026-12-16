@@ -38,6 +38,7 @@ from libai.core import (
     Embedder,
     EmbedderIdentity,
     EmbedderMismatchError,
+    Expandable,
     Explorable,
     Extractor,
     FilterFields,
@@ -661,6 +662,25 @@ class SinkContract:
 
         run(check())
 
+    # -- Expandable Sinks only ---------------------------------------------
+
+    def test_an_expandable_sink_relates_nothing_to_records_without_links(
+        self, sink: Sink, dimensions: int
+    ) -> None:
+        """Plain `replace` writes no links (ADR 0011), so nothing is related through them."""
+
+        async def check() -> None:
+            async with opened(sink) as s:
+                if not isinstance(s, Expandable):
+                    pytest.skip(f"{type(s).__name__} is not Expandable")
+                one, two = make_record("one").key, make_record("two").key
+                assert await s.related([one], 5) == [], "a Record it does not hold"
+                for key in (one, two):
+                    await s.replace(key, _embedded(key, 2, dimensions))
+                assert await s.related([one, two], 5) == []
+
+        run(check())
+
     # -- Searchable Sinks only ---------------------------------------------
 
     def test_searching_with_another_embedder_is_refused(self, sink: Sink, dimensions: int) -> None:
@@ -744,6 +764,8 @@ class SinkContract:
                 assert await found(SearchFilters(document_types=["Report"])) == {"kenya"}
                 assert await found(SearchFilters(date_from=date(2020, 1, 1))) == {"kenya"}
                 assert await found(SearchFilters(date_to=date(2019, 6, 30))) == {"peru"}
+                these = SearchFilters(records=[records["kenya"][0], records["untagged"][0]])
+                assert await found(these) == {"kenya", "untagged"}
                 both = SearchFilters(countries=["Kenya", "Peru"], languages=["French"])
                 assert await found(both) == {"peru"}, "filters must all hold at once"
                 hits = await searchable.search(
@@ -900,6 +922,8 @@ class KeywordSearchableContract:
                 assert await found(SearchFilters(document_types=["Report"])) == {"kenya"}
                 assert await found(SearchFilters(date_from=date(2020, 1, 1))) == {"kenya"}
                 assert await found(SearchFilters(date_to=date(2019, 6, 30))) == {"peru"}
+                these = SearchFilters(records=[records["kenya"][0], records["untagged"][0]])
+                assert await found(these) == {"kenya", "untagged"}
                 both = SearchFilters(countries=["Kenya", "Peru"], languages=["French"])
                 assert await found(both) == {"peru"}, "filters must all hold at once"
                 hits = await keyword.search_text("roads", 1, SearchFilters(countries=["Peru"]))

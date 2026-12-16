@@ -26,6 +26,7 @@ from libai.core import (
     StageError,
 )
 from libai.report import RunReport
+from libai.retrieval import SearchUnavailableError
 
 
 class ProgressDisplay:
@@ -113,6 +114,11 @@ def _parser() -> argparse.ArgumentParser:
         help="rank by meaning (semantic), by exact words (keyword), or both fused by rank"
         " (hybrid); default: hybrid when a Sink searches by keyword, semantic otherwise",
     )
+    search.add_argument(
+        "--expand",
+        action="store_true",
+        help="also bring in Records a graph Sink relates to the ones found (graph expansion)",
+    )
     return parser
 
 
@@ -161,9 +167,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"{report.run_id}  {started}  {_outcome(report)}  {_counts(report)}")
         return 0
 
-    hits = pipeline.search_sync(
-        args.query, k=args.k, mode=SearchMode(args.mode) if args.mode else None
-    )
+    try:
+        hits = pipeline.search_sync(
+            args.query,
+            k=args.k,
+            mode=SearchMode(args.mode) if args.mode else None,
+            expand=args.expand,
+        )
+    except SearchUnavailableError as exc:
+        print(f"libai: {exc}", file=sys.stderr)
+        return 1
     if not hits:
         print("No results. Has anything been ingested?")
     for rank, hit in enumerate(hits, start=1):
@@ -171,6 +184,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"{rank}. {hit.score:.3f}  {chunk.key}  ({chunk.position})")
         snippet = " ".join(chunk.text.split())
         print(textwrap.indent(textwrap.shorten(snippet, width=160), "   "))
+        if hit.related is not None:
+            via = hit.related.via
+            print(f"   related to {hit.related.seed} through {via.kind} {via.name}")
     return 0
 
 

@@ -260,8 +260,12 @@ Content is loaded and extracted again from its Source, so a World Bank Document'
 downloads its PDF (ADR 0013). The Search page answers a query from the vector index: ranked
 Chunks with their score, Position, filter fields and text, narrowed by country, language
 and document type (comma-separated values allow several); each result links to its Record
-in the inspector. Its mode switch runs the same query semantically, by keyword, hybrid, or
-hybrid reranked, so you can compare them, and each result says which searches found it. A
+in the inspector. Its mode switch runs the same query semantically, by keyword or hybrid, and
+its rerank checkbox has the Reranker re-score any of them, so you can compare them; each
+result says which searches found it. With a `neo4j` Sink, "Expand through the graph"
+also brings in the best Chunk of each Record that shares a Report, Project, Topic or
+Indicator with the ones found, and says which one and through what (`libai search
+--expand` does the same). A
 Pipeline that cannot search says so on the page. With a `neo4j` Sink, a Record's page
 links to its neighbourhood in the graph: a Document's Countries, Projects and
 Report, the Indicators it mentions and the other Documents of its Report, drawn with

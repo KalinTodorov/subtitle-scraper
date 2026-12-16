@@ -18,8 +18,10 @@ from libai.core import (
     EmbedderIdentity,
     EmbedderMismatchError,
     FilterFields,
+    GraphNode,
     Position,
     RecordKey,
+    RelatedRecord,
     SearchFilters,
     SearchHit,
     SearchMode,
@@ -677,3 +679,234 @@ async def test_pipeline_search_passes_the_rerank_choice_to_its_retriever() -> No
 
     assert [hit.chunk.key.source_id for hit in plain] == ["harvest"]
     assert [hit.chunk.key.source_id for hit in reranked] == ["roads"], "reranking by default"
+
+
+# -- graph expansion -----------------------------------------------------------
+
+#: Two Chunks hold the query's words; `port` is in the same Report as `roads`,
+#: and `rice` is in none.
+ROAD_TEXTS = {
+    "roads": "Rural roads cut travel time to markets.",
+    "port": "Port roads were paved.",
+    "rice": "Boro rice harvest rose.",
+}
+
+
+def key(source_id: str) -> RecordKey:
+    return RecordKey(source="docs", source_id=source_id)
+
+
+class Graph:
+    """An Expandable Sink: Records linked through shared nodes, noting what it was asked.
+
+    `links` maps a pair of source ids to the node they share and its weight.
+    """
+
+    def __init__(self, links: dict[tuple[str, str], tuple[str, float]]) -> None:
+        self.links = links
+        self.asked: list[tuple[list[RecordKey], int]] = []
+
+    async def replace(self, key: RecordKey, chunks: Sequence[EmbeddedChunk]) -> None:
+        pass
+
+    async def related(self, keys: Sequence[RecordKey], limit: int) -> Sequence[RelatedRecord]:
+        self.asked.append((list(keys), limit))
+        best: dict[RecordKey, RelatedRecord] = {}
+        for (a, b), (report, weight) in self.links.items():
+            for seed, other in ((key(a), key(b)), (key(b), key(a))):
+                if seed in keys and other not in keys:
+                    via = GraphNode(kind="Report", name=report)
+                    found = RelatedRecord(key=other, seed=seed, via=via, weight=weight)
+                    if other not in best or best[other].weight < weight:
+                        best[other] = found
+        return sorted(best.values(), key=lambda r: r.weight, reverse=True)[:limit]
+
+
+def sources(hits: Sequence[SearchHit]) -> list[str]:
+    return [hit.chunk.key.source_id for hit in hits]
+
+
+@pytest.mark.parametrize("mode", list(SearchMode))
+async def test_expansion_adds_the_related_records_after_the_hits(mode: SearchMode) -> None:
+    embedder = FakeEmbedder(FakeEmbedderConfig())
+    sink = MemorySink(MemorySinkConfig())
+    graph = Graph({("roads", "port"): ("R1", 0.5)})
+    async with embedder, sink:
+        await fill(sink, embedder, ROAD_TEXTS)
+        retriever = Retriever(embedder=embedder, sinks=[sink, graph])
+        plain = await retriever.search("rural roads markets", k=1, mode=mode)
+        expanded = await retriever.search("rural roads markets", k=1, mode=mode, expand=True)
+
+    assert sources(plain) == ["roads"]
+    assert sources(expanded) == ["roads", "port"], "the k hits, then what the graph adds"
+    assert expanded[0].related is None, "a hit the mode found"
+    related = expanded[1].related
+    assert related is not None and related.seed == key("roads")
+    assert related.via == GraphNode(kind="Report", name="R1")
+    assert expanded[1].found_by, "scored by the same mode, which says so"
+
+
+async def test_expansion_starts_from_the_records_of_the_k_hits() -> None:
+    embedder = FakeEmbedder(FakeEmbedderConfig())
+    sink = MemorySink(MemorySinkConfig())
+    graph = Graph({})
+    async with embedder, sink:
+        await fill(sink, embedder, ROAD_TEXTS)
+        retriever = Retriever(
+            embedder=embedder, sinks=[sink, graph], config=RetrievalConfig(related_records=3)
+        )
+        await retriever.search("rural roads", k=2, mode=SearchMode.KEYWORD, expand=True)
+
+    [(seeds, limit)] = graph.asked
+    assert seeds == [key("roads"), key("port")]
+    assert limit >= 3, "related_records of them, asked of the graph"
+
+
+async def test_expansion_brings_at_most_related_records() -> None:
+    embedder = FakeEmbedder(FakeEmbedderConfig())
+    sink = MemorySink(MemorySinkConfig())
+    texts = {"seed": "Rural roads.", **{f"r{i}": f"Roads number {i}." for i in range(4)}}
+    graph = Graph({("seed", f"r{i}"): (f"R{i}", 1.0 / (i + 1)) for i in range(4)})
+    async with embedder, sink:
+        await fill(sink, embedder, texts)
+        retriever = Retriever(
+            embedder=embedder, sinks=[sink, graph], config=RetrievalConfig(related_records=2)
+        )
+        hits = await retriever.search("rural roads", k=1, mode=SearchMode.KEYWORD, expand=True)
+
+    assert sources(hits) == ["seed", "r0", "r1"], "the strongest related Records, in order"
+
+
+async def test_expansion_brings_one_chunk_per_related_record_its_best() -> None:
+    embedder = FakeEmbedder(FakeEmbedderConfig())
+    sink = MemorySink(MemorySinkConfig())
+    graph = Graph({("roads", "port"): ("R1", 0.5)})
+    async with embedder, sink:
+        await fill(sink, embedder, {"roads": ROAD_TEXTS["roads"]})
+        port = [
+            Chunk(
+                key=key("port"),
+                ordinal=i,
+                text=text,
+                position=Position(start=0, end=len(text)),
+            )
+            for i, text in enumerate(["The port was dredged.", "Port roads were paved."])
+        ]
+        vectors = await embedder.embed_documents([chunk.text for chunk in port])
+        await sink.replace(
+            key("port"),
+            [
+                EmbeddedChunk(chunk=chunk, vector=tuple(vector), embedder=embedder.identity)
+                for chunk, vector in zip(port, vectors, strict=True)
+            ],
+        )
+        retriever = Retriever(embedder=embedder, sinks=[sink, graph])
+        hits = await retriever.search("rural roads", k=1, mode=SearchMode.KEYWORD, expand=True)
+
+    assert [(hit.chunk.key.source_id, hit.chunk.ordinal) for hit in hits] == [
+        ("roads", 0),
+        ("port", 1),
+    ]
+
+
+async def test_expansion_keeps_to_the_filters() -> None:
+    embedder = FakeEmbedder(FakeEmbedderConfig())
+    sink = MemorySink(MemorySinkConfig())
+    graph = Graph({("roads", "port"): ("R1", 0.5)})
+    kenya, peru = FilterFields(country="Kenya"), FilterFields(country="Peru")
+    async with embedder, sink:
+        await fill(sink, embedder, ROAD_TEXTS, {"roads": kenya, "port": peru})
+        retriever = Retriever(embedder=embedder, sinks=[sink, graph])
+        hits = await retriever.search(
+            "rural roads", k=1, filters=SearchFilters(countries=["Kenya"]), expand=True
+        )
+
+    assert sources(hits) == ["roads"], "port is related, but in Peru"
+
+
+async def test_expansion_skips_a_related_record_the_search_already_found() -> None:
+    embedder = FakeEmbedder(FakeEmbedderConfig())
+    sink = MemorySink(MemorySinkConfig())
+    graph = Graph({("roads", "port"): ("R1", 0.5)})
+    async with embedder, sink:
+        await fill(sink, embedder, ROAD_TEXTS)
+        reranker = Favouring("port")
+        retriever = Retriever(embedder=embedder, sinks=[sink, graph], reranker=reranker)
+        # The Reranker's candidates hold all three Records; only roads is a seed.
+        hits = await retriever.search("rural roads", k=1, mode=SearchMode.SEMANTIC, expand=True)
+
+    assert reranker.given == [3], "port among the candidates once, not again from the graph"
+    assert sources(hits) == ["port"] and hits[0].related is None, "the mode found it"
+
+
+async def test_reranking_ranks_the_expanded_hits_with_the_found_ones() -> None:
+    embedder = FakeEmbedder(FakeEmbedderConfig())
+    sink = MemorySink(MemorySinkConfig())
+    graph = Graph({("roads", "port"): ("R1", 0.5)})
+    texts = {"roads": ROAD_TEXTS["roads"], "port": "The port was dredged."}
+    async with embedder, sink:
+        await fill(sink, embedder, texts)
+        retriever = Retriever(
+            embedder=embedder,
+            sinks=[sink, graph],
+            reranker=Favouring("port"),
+            config=RetrievalConfig(rerank_candidates=1),  # the mode alone finds only roads
+        )
+        hits = await retriever.search(
+            "rural roads", k=1, mode=SearchMode.SEMANTIC, expand=True, rerank=True
+        )
+
+    assert sources(hits) == ["port"], "the Reranker's best of both, k of them"
+    assert hits[0].related is not None, "and it still says what brought it in"
+    assert hits[0].found_by == {SearchMode.SEMANTIC}
+
+
+async def test_expanding_without_a_graph_says_it_cannot() -> None:
+    embedder = FakeEmbedder(FakeEmbedderConfig())
+    sink = MemorySink(MemorySinkConfig())
+    async with embedder, sink:
+        retriever = Retriever(embedder=embedder, sinks=[sink])
+        with pytest.raises(SearchUnavailableError, match="cannot expand"):
+            await retriever.search("rice", expand=True)
+
+
+async def test_pipeline_search_passes_the_expand_choice_to_its_retriever() -> None:
+    embedder = FakeEmbedder(FakeEmbedderConfig())
+    sink = MemorySink(MemorySinkConfig())
+    graph = Graph({("roads", "port"): ("R1", 0.5)})
+    pipeline = Pipeline(
+        connectors=[Catalog()],
+        extractor=TextExtractor(TextExtractorConfig()),
+        chunker=FixedSizeChunker(FixedSizeChunkerConfig(size=200, overlap=0)),
+        embedder=embedder,
+        sinks=[sink, graph],
+        state=MemoryStateStore(MemoryStateStoreConfig()),
+    )
+    async with pipeline:
+        await fill(sink, embedder, ROAD_TEXTS)
+        hits = await pipeline.search("rural roads markets", k=1, expand=True)
+
+    assert sources(hits) == ["roads", "port"]
+
+
+def test_related_records_comes_from_yaml(tmp_path: Path) -> None:
+    retrieval = {"related_records": 8}
+    pipeline = build_pipeline({**search_config(tmp_path / "index.json"), "retrieval": retrieval})
+
+    assert isinstance(pipeline.retriever, Retriever)
+    assert pipeline.retriever.config.related_records == 8
+
+
+def test_no_related_records_is_rejected(tmp_path: Path) -> None:
+    config = {**search_config(tmp_path / "index.json"), "retrieval": {"related_records": 0}}
+
+    with pytest.raises(ConfigError, match="related_records"):
+        build_pipeline(config)
+
+
+def test_a_retriever_can_expand_only_with_a_graph() -> None:
+    embedder = FakeEmbedder(FakeEmbedderConfig())
+    sink = MemorySink(MemorySinkConfig())
+
+    assert not Retriever(embedder=embedder, sinks=[sink]).can_expand
+    assert Retriever(embedder=embedder, sinks=[sink, Graph({})]).can_expand

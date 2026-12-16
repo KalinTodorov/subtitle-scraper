@@ -479,6 +479,15 @@ def _where(filters: SearchFilters) -> tuple[sql.Composable, dict[str, Any]]:
                 sql.SQL("{} = ANY({})").format(sql.Identifier(column), sql.Placeholder(column))
             )
             params[column] = list(allowed)
+    if filters.records:
+        clauses.append(
+            sql.SQL(
+                "(source, source_id) IN"
+                " (SELECT * FROM unnest(%(record_sources)s::text[], %(record_ids)s::text[]))"
+            )
+        )
+        params["record_sources"] = [key.source for key in filters.records]
+        params["record_ids"] = [key.source_id for key in filters.records]
     if filters.date_from is not None:
         clauses.append(sql.SQL("date >= %(date_from)s"))
         params["date_from"] = filters.date_from

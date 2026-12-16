@@ -24,6 +24,7 @@ from libai.core.models import (
     Record,
     RecordKey,
     RecordState,
+    RelatedRecord,
     SearchFilters,
     SearchHit,
 )
@@ -181,6 +182,19 @@ class Explorable(Protocol):
 
     async def neighbourhood(self, key: RecordKey) -> Neighbourhood | None:
         """What the Record links to and what else meets it there; None if it is not held."""
+        ...
+
+
+@runtime_checkable
+class Expandable(Protocol):
+    """A Sink that can say which Records are related to others (a graph), for graph
+    expansion of a search (ADR 0014).
+    """
+
+    async def related(self, keys: Sequence[RecordKey], limit: int) -> Sequence[RelatedRecord]:
+        """At most `limit` Records linked to the `keys` through a node they share,
+        strongest first, none of them one of the `keys`. A key it does not hold has none.
+        """
         ...
 
 

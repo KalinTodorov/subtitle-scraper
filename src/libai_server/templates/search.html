@@ -15,14 +15,25 @@
     <label>Mode
       <select name="mode">
         {% for option in modes %}
-        <option value="{{ option.value }}"{% if option == choice %} selected{% endif %}>{{ option.value }}</option>
+        <option value="{{ option.value }}"{% if option == choice.mode %} selected{% endif %}>{{ option.value }}</option>
         {% endfor %}
       </select>
+    </label>
+    <label{% if not can_expand %} title="No graph Sink is configured"{% endif %}>
+      <input type="checkbox" name="expand" value="true"{% if choice.expand %} checked{% endif %}{% if not can_expand %} disabled{% endif %}>
+      Expand through the graph
+    </label>
+    <label{% if not can_rerank %} title="No Reranker is configured under retrieval"{% endif %}>
+      <input type="checkbox" name="rerank" value="true"{% if choice.rerank %} checked{% endif %}{% if not can_rerank %} disabled{% endif %}>
+      Rerank
     </label>
     <label>Results <input type="number" name="k" value="{{ k }}" min="1"></label>
   </p>
   <p class="hint">A filter allows several values separated by commas; blank allows everything.
-  Rerank is hybrid search with the Reranker re-scoring its candidates.</p>
+  Expand adds the best Chunk of each Record the graph relates to the ones found (same
+  Report, Project, Topic or Indicator){% if not can_expand %}; it needs a <code>neo4j</code>
+  Sink{% endif %}. Rerank lets the Reranker re-score the candidates{% if not can_rerank %}
+  (none is configured under <code>retrieval</code>){% endif %}.</p>
 </form>
 {% if error %}
 <p class="failures">{{ error }}</p>
@@ -31,14 +42,16 @@
 <p>No results{% if country or language or document_type %} for these filters{% endif %}.</p>
 {% else %}
 <p>{{ hits | length }} result{{ "s" if hits | length != 1 }} for <strong>{{ q }}</strong>
-  by {{ choice.value }} search. Scores are the {{ choice.score_meaning }}:</p>
+  by {{ choice.label }}. Scores are the {{ choice.score_meaning }}:</p>
 <ol class="hits">
   {% for hit in hits %}
   <li class="hit">
     <span class="score">{{ "%.3f" | format(hit.score) }}</span>
     <a href="{{ record_url(hit.chunk.key) }}"><span class="key">{{ hit.chunk.key }}</span></a>
     <span class="position">{{ hit.chunk.position }}</span>
-    <span class="found-by">{{ found_by_label(hit, choice) }}</span>
+    <span class="found-by">{{ choice.found_by(hit) }}</span>
+    {% set related = choice.related(hit) %}
+    {% if related %}<span class="related">{{ related }}</span>{% endif %}
     {% set fields = hit.chunk.filters %}
     {% if fields.country or fields.language or fields.document_type or fields.date %}
     <span class="filters">{{ [fields.country, fields.language, fields.document_type, fields.date] | select | join(" · ") }}</span>

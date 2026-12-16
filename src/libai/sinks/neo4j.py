@@ -28,7 +28,9 @@ node with its Chunks and no links. The Sink is `RecordAware` (ADR 0011): the
 Pipeline hands it the Record, since no Chunk carries those keys.
 
 It keeps no vectors, so it is bound to no embedder: a graph is not searched by
-similarity here, the vector index is.
+similarity here, the vector index is. It does say which Records are related to
+others (`Expandable`), for graph expansion of a search (ADR 0014): Records meet
+at a shared Report, Project, Topic or Indicator, and a narrow node counts more.
 
 Replacing is idempotent: in one transaction a Record's Chunks and links go,
 neighbours nothing else links to any more go with them, and the new ones are
@@ -57,6 +59,7 @@ from libai.core import (
     Position,
     Record,
     RecordKey,
+    RelatedRecord,
     open_components,
 )
 
@@ -150,6 +153,30 @@ WHERE other <> r
 RETURN report.number AS report, other.source AS source, other.source_id AS source_id,
        other.title AS title
 ORDER BY report, other.volume, other.key
+"""
+
+
+#: The links graph expansion follows. Not Countries: almost every Document of one
+#: Country's corpus shares it, so it would relate everything to everything.
+_EXPANSIONS = (_FROM_PROJECT, _ON_TOPIC, _VOLUME_OF, _MENTIONS, _DESCRIBES)
+_EXPANSION_PROPS = {kind.label: kind.prop for kind in _EXPANSIONS}
+_EXPANSION_LINKS = "|".join(kind.relationship for kind in _EXPANSIONS)
+
+#: Records sharing a node with the seeds. Each shared node weighs 1 / the Records
+#: linked to it, summed over the seeds and nodes a Record shares; its strongest
+#: link (the narrowest node, and the seed through it) says why it is related.
+_RELATED = f"""
+MATCH (seed:Record)-[:{_EXPANSION_LINKS}]->(n)<-[:{_EXPANSION_LINKS}]-(other:Record)
+WHERE seed.key IN $keys AND NOT other.key IN $keys
+WITH seed, n, other, 1.0 / COUNT {{ (n)<--(:Record) }} AS weight
+ORDER BY weight DESC, seed.key
+WITH other, sum(weight) AS total,
+     collect({{seed: seed, label: labels(n)[0], node: properties(n)}})[0] AS strongest
+RETURN other.source AS source, other.source_id AS source_id,
+       strongest.seed.source AS seed_source, strongest.seed.source_id AS seed_source_id,
+       strongest.label AS label, strongest.node AS node, total
+ORDER BY total DESC, other.key
+LIMIT $limit
 """
 
 
@@ -298,6 +325,19 @@ class Neo4jSink(BaseComponent[Neo4jSinkConfig]):
         async with self._db.session(database=self.config.database) as session:
             return await session.execute_read(work)
 
+    async def related(self, keys: Sequence[RecordKey], limit: int) -> Sequence[RelatedRecord]:
+        """Records that share a Report, Project, Topic or Indicator with the `keys`,
+        strongest first (`Expandable`, ADR 0014).
+        """
+        records, _, _ = await self._db.execute_query(
+            _RELATED,
+            keys=[str(key) for key in keys],
+            limit=limit,
+            database_=self.config.database,
+            routing_="r",
+        )
+        return [_related(row) for row in records]
+
     async def _write(
         self,
         key: RecordKey,
@@ -413,6 +453,17 @@ def _neighbourhood(
             nodes.append(other)
         links.append(GraphLink(start=other.id, relationship=_VOLUME_OF.relationship, end=report.id))
     return Neighbourhood(key=key, nodes=tuple(nodes), links=tuple(links))
+
+
+def _related(row: Mapping[str, Any]) -> RelatedRecord:
+    """The RelatedRecord from a row of `_RELATED`."""
+    label = row["label"]
+    return RelatedRecord(
+        key=RecordKey(source=row["source"], source_id=row["source_id"]),
+        seed=RecordKey(source=row["seed_source"], source_id=row["seed_source_id"]),
+        via=GraphNode(kind=label, name=str(row["node"][_EXPANSION_PROPS[label]])),
+        weight=row["total"],
+    )
 
 
 def _chunk_of(row: Mapping[str, Any]) -> Chunk:

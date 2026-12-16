@@ -536,6 +536,7 @@ class Pipeline:
         mode: SearchMode | None = None,
         *,
         rerank: bool | None = None,
+        expand: bool = False,
     ) -> Sequence[SearchHit]:
         """The `k` Chunks that best answer `query`, best first, among those `filters` keeps.
 
@@ -547,10 +548,11 @@ class Pipeline:
         Without a `mode`, the Retriever chooses: hybrid when a Sink searches by
         keyword, semantic otherwise. Without `rerank`, it reranks when it has a
         Reranker; False skips it, True fails without one (see `Retriever.search`).
+        `expand` adds Records a graph Sink relates to the ones found (ADR 0014).
         """
         retriever = self.active_retriever
         async with self._opened():
-            return await retriever.search(query, k, filters, mode, rerank=rerank)
+            return await retriever.search(query, k, filters, mode, rerank=rerank, expand=expand)
 
     @property
     def active_retriever(self) -> Retriever:
@@ -604,9 +606,10 @@ class Pipeline:
         mode: SearchMode | None = None,
         *,
         rerank: bool | None = None,
+        expand: bool = False,
     ) -> Sequence[SearchHit]:
         """`search()` for callers without an event loop."""
-        return asyncio.run(self.search(query, k, filters, mode, rerank=rerank))
+        return asyncio.run(self.search(query, k, filters, mode, rerank=rerank, expand=expand))
 
 
 # -- helpers ---------------------------------------------------------------------

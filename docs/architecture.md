@@ -135,8 +135,16 @@ whole index and is given only the top `N = max(k, rerank_candidates)` hits of wh
 ran. It returns at most `k` of them, best first, each with its own score; it never adds a Chunk
 (`RerankerContract` checks exactly that). Because the Reranker comes after the mode, it works
 with semantic, keyword and hybrid alike, and the modes know nothing about it. `search(...,
-rerank=False)` skips it for one search, which is how the search playground compares hybrid
-with and without it.
+rerank=False)` skips it for one search, which is how the search playground's rerank checkbox
+compares any mode with and without it.
+
+Graph expansion (ADR 0014) sits between the mode and the Reranker. With `expand=True`, the
+Retriever asks the first `Expandable` Sink (the Neo4j graph) for the Records related to
+those of the top `k` hits: Records sharing a Report, Project, Topic or Indicator, each
+shared node weighted 1 / its number of Records. For each of at most `related_records` of
+them it runs the same mode again, restricted to that Record by `SearchFilters.records`,
+and adds the best Chunk, marked with how it is related (`SearchHit.related`). Reranked,
+these compete with the found Chunks; not reranked, they follow the `k`.
 
 **Which searches found a hit (ticket 35).** A `SearchHit` carries `found_by`, the set of
 searches whose candidates held its Chunk: `{semantic}`, `{keyword}` or both, never hybrid
