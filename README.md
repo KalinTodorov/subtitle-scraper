@@ -6,6 +6,17 @@ reports, indicators, files, databases) into traceable, retrievable Chunks for RA
 ## Quick start
 
 ```sh
+uv run scripts/start.py   # everything: deps, libai.yaml, Docker if the config needs it, web UI
+```
+
+`scripts/start.py` installs the dependencies, creates `libai.yaml` from the example if
+there is none, runs `docker compose up -d --wait` when the config uses a pgvector,
+postgres or neo4j component, then starts `libai-server` and opens http://127.0.0.1:8000.
+`--port`, `--host` and `-c` go on to the server; `--no-browser` keeps the browser closed.
+
+Or step by step:
+
+```sh
 uv sync
 cp libai.example.yaml libai.yaml
 uv run libai ingest     # exits 1 if any Record failed; --fail-fast stops at the first
