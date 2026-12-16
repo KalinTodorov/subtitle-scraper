@@ -96,7 +96,7 @@ def _identity(hit: SearchHit) -> tuple[RecordKey, int]:
     return (hit.chunk.key, hit.chunk.ordinal)
 
 
-def _found_by(hits: Sequence[SearchHit], mode: SearchMode) -> list[SearchHit]:
+def _marked(hits: Sequence[SearchHit], mode: SearchMode) -> list[SearchHit]:
     """`hits`, each marked as found by `mode`."""
     return [hit.model_copy(update={"found_by": frozenset({mode})}) for hit in hits]
 
@@ -225,13 +225,13 @@ class Retriever:
         index = self._index()
         vector = await self.embedder.embed_query(query)
         hits = await index.search(vector, k, filters, embedder=self.embedder.identity)
-        return _found_by(hits, SearchMode.SEMANTIC)
+        return _marked(hits, SearchMode.SEMANTIC)
 
     @staticmethod
     async def _keyword(
         index: KeywordSearchable, query: str, k: int, filters: SearchFilters | None
     ) -> Sequence[SearchHit]:
-        return _found_by(await index.search_text(query, k, filters), SearchMode.KEYWORD)
+        return _marked(await index.search_text(query, k, filters), SearchMode.KEYWORD)
 
     async def _hybrid(
         self, query: str, k: int, filters: SearchFilters | None

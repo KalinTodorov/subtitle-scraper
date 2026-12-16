@@ -38,7 +38,7 @@
     <span class="score">{{ "%.3f" | format(hit.score) }}</span>
     <a href="{{ record_url(hit.chunk.key) }}"><span class="key">{{ hit.chunk.key }}</span></a>
     <span class="position">{{ hit.chunk.position }}</span>
-    <span class="found-by">{{ found_by(hit, choice) }}</span>
+    <span class="found-by">{{ found_by_label(hit, choice) }}</span>
     {% set fields = hit.chunk.filters %}
     {% if fields.country or fields.language or fields.document_type or fields.date %}
     <span class="filters">{{ [fields.country, fields.language, fields.document_type, fields.date] | select | join(" · ") }}</span>

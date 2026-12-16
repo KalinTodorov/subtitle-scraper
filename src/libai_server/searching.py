@@ -2,16 +2,18 @@
 
 Three choices are the library's SearchModes, run without the Reranker so
 each shows what that mode finds alone; `rerank` is hybrid search with the
-configured Reranker re-scoring its candidates. Without a choice, the page
-searches as the Pipeline would by default: hybrid when a Sink searches by
-keyword, semantic otherwise, reranked when there is a Reranker.
+configured Reranker re-scoring its candidates. Without a choice, the switch
+stands where the Pipeline's own default search does: rerank when it searches
+hybrid with a Reranker, else its default mode. The switch has no position for
+semantic search reranked, so a Pipeline whose default that is (a Reranker but
+no keyword Sink) starts at semantic, not reranked.
 """
 
 from __future__ import annotations
 
 from enum import StrEnum
 
-from libai import Pipeline, Retriever, SearchHit, SearchMode
+from libai import Pipeline, SearchHit, SearchMode
 
 
 class ModeChoice(StrEnum):
@@ -46,14 +48,14 @@ _SCORES = {
 
 
 def default_choice(pipeline: Pipeline) -> ModeChoice:
-    """What `pipeline.search()` does without a mode, as a position of the switch."""
-    retriever = pipeline.retriever or Retriever(embedder=pipeline.embedder, sinks=pipeline.sinks)
+    """The position of the switch nearest what `pipeline.search()` does without a mode."""
+    retriever = pipeline.active_retriever
     if retriever.reranker is not None and retriever.default_mode is SearchMode.HYBRID:
         return ModeChoice.RERANK
     return ModeChoice(retriever.default_mode.value)
 
 
-def found_by(hit: SearchHit, choice: ModeChoice) -> str:
+def found_by_label(hit: SearchHit, choice: ModeChoice) -> str:
     """Which searches found `hit`, and whether it was reranked, as the page says it."""
     searches = " + ".join(mode.value for mode in SearchMode if mode in hit.found_by)
     return f"{searches}, reranked" if choice.rerank else searches

@@ -36,7 +36,7 @@ from libai_server.answering import Answer, Answerer, AnswerError
 from libai_server.graph import elements, graph_url
 from libai_server.inspector import cut, record_url
 from libai_server.live import Launch, RunInProgress, Runner, RunNotStarted
-from libai_server.searching import ModeChoice, default_choice, found_by
+from libai_server.searching import ModeChoice, default_choice, found_by_label
 from libai_server.starting import RunRequestError, chosen_connectors
 from libai_server.view import STAGES, RunView
 
@@ -85,7 +85,7 @@ def create_app(
     templates.env.globals["stages"] = STAGES
     templates.env.globals["record_url"] = record_url
     templates.env.globals["graph_url"] = graph_url
-    templates.env.globals["found_by"] = found_by
+    templates.env.globals["found_by_label"] = found_by_label
 
     @app.get("/", response_class=HTMLResponse)
     async def history_view(request: Request) -> HTMLResponse:

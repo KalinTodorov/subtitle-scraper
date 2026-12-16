@@ -548,13 +548,21 @@ class Pipeline:
         keyword, semantic otherwise. Without `rerank`, it reranks when it has a
         Reranker; False skips it, True fails without one (see `Retriever.search`).
         """
-        retriever = (
-            self.retriever
-            if self.retriever is not None
-            else Retriever(embedder=self.embedder, sinks=self.sinks)
-        )
+        retriever = self.active_retriever
         async with self._opened():
             return await retriever.search(query, k, filters, mode, rerank=rerank)
+
+    @property
+    def active_retriever(self) -> Retriever:
+        """The Retriever `search()` answers through: the injected one, or else a default
+        over this Pipeline's current Embedder and Sinks (built afresh on each call).
+
+        Ask it what a search does by default (`default_mode`, `reranker`); search
+        through the Pipeline, which opens the components first.
+        """
+        if self.retriever is not None:
+            return self.retriever
+        return Retriever(embedder=self.embedder, sinks=self.sinks)
 
     # -- sync entry points (ADR 0001) ------------------------------------------
 
