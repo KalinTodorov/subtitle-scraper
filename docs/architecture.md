@@ -326,8 +326,8 @@ Records once per chunker into a fresh memory Sink (downloading each payload once
 each Sink's search once per retrieval mode the YAML lists (a `SearchMode`, with or without the
 Reranker of the YAML's `retrieval:` section). Modes without reranking search through a Retriever
 built over the Pipeline's own open components, with its fusion settings and no Reranker. One
-untimed search per mode loads models before the timing starts. It also reports how many questions are reachable at all: whether some Chunk holds the
-evidence whole. The results and what they taught are in [learning-log.md](learning-log.md).
+untimed search per mode loads models before the timing starts. It also reports how many questions
+are reachable at all: whether some Chunk holds the evidence whole. The results and what they taught are in [learning-log.md](learning-log.md).
 
 ## The server (`libai_server`, ADR 0005)
 
@@ -382,7 +382,7 @@ libai/
   testing/      contract test suites, one per Protocol           ← depends on core (and pytest)
 libai_server/   web UI: run history, starting and retrying runs, a live Run view over SSE,
                 the Record inspector, the graph view, search, answers ← uses only what `libai` exports (ADR 0005)
-benchmarks/     scripts, not packaged: chunkers compared by retrieval, concurrency timed
+benchmarks/     scripts, not packaged: chunkers and retrieval modes compared by retrieval, concurrency timed
 ```
 
 **The dependency rule:** dependencies point inward, towards `core`. `core` imports nothing

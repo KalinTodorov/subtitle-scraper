@@ -29,7 +29,7 @@ import asyncio
 import time
 from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
@@ -48,7 +48,8 @@ class _Question(BaseModel):
     question: str
     source_id: str
     evidence: list[str] = Field(min_length=1)
-    kind: str | None = None
+    #: Checked here, so a typo in the YAML is an error rather than a new kind.
+    kind: Literal["exact", "paraphrase"] | None = None
 
 
 class _Mode(BaseModel):
@@ -235,6 +236,10 @@ def _rows(outcomes: Sequence[_Outcome]) -> list[tuple[str, Evaluation]]:
     ]
 
 
+def _ms(seconds: float) -> str:
+    return f"{seconds * 1000:.0f}"
+
+
 def print_indexes(outcomes: Sequence[_Outcome], questions: int) -> None:
     print(f"\n{'chunker':<16} {'chunks':>6} {'chars':>6} {'reach':>5}  ingest")
     for outcome in outcomes:
@@ -257,7 +262,7 @@ def print_scores(rows: Sequence[tuple[str, Evaluation]], ks: Sequence[int], titl
         print(
             f"{label:<32} {len(scores.results):>3}  {recalls}  {scores.mrr:6.3f}"
             f"  {scores.record_recall(1):5.2f}  {scores.record_recall(depth):6.2f}"
-            f"  {scores.median_seconds * 1000:7.0f} {scores.mean_seconds * 1000:8.0f}"
+            f"  {_ms(scores.median_seconds):>7} {_ms(scores.mean_seconds):>8}"
         )
 
 
@@ -267,20 +272,20 @@ def print_rerank_latency(outcomes: Sequence[_Outcome], modes: dict[str, _Mode]) 
         (reranked, plain)
         for reranked, spec in modes.items()
         if spec.rerank
-        for plain, other in modes.items()
-        if not other.rerank and other.mode is spec.mode
+        for plain, plain_spec in modes.items()
+        if not plain_spec.rerank and plain_spec.mode is spec.mode
     ]
     if not pairs:
         return
     print("\nTime reranking adds per search:")
     for outcome in outcomes:
         for reranked, plain in pairs:
-            with_, without = outcome.evaluations[reranked], outcome.evaluations[plain]
+            after, before = outcome.evaluations[reranked], outcome.evaluations[plain]
             print(
                 f"  {outcome.name}: {plain} -> {reranked}: median"
-                f" +{(with_.median_seconds - without.median_seconds) * 1000:.0f} ms"
-                f" ({without.median_seconds * 1000:.0f} -> {with_.median_seconds * 1000:.0f}),"
-                f" mean +{(with_.mean_seconds - without.mean_seconds) * 1000:.0f} ms"
+                f" +{_ms(after.median_seconds - before.median_seconds)} ms"
+                f" ({_ms(before.median_seconds)} -> {_ms(after.median_seconds)}),"
+                f" mean +{_ms(after.mean_seconds - before.mean_seconds)} ms"
             )
 
 

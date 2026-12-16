@@ -72,6 +72,10 @@ _Avoid_: search engine, query engine
 What re-scores the few candidate **Chunks** a **Retriever** found, reading the query and each Chunk together (a cross-encoder), and returns the best of them. It only reorders and cuts: it never adds a Chunk retrieval did not find.
 _Avoid_: re-ranker, second-stage retriever
 
+**Labelled Question**:
+A question used to evaluate retrieval, with where its answer is: the **Record** that answers it and evidence quotes from that Record's **Content**. A hit is relevant when its **Chunk** comes from that Record and holds a quote, so one labelled set scores any chunker and any search mode. Its kind is **exact** when it names a code or a proper name that few Records use and the answer's passage uses too (keyword search can find it by that term alone), and **paraphrase** otherwise.
+_Avoid_: test query, gold question, ground truth (for the question itself)
+
 **Ingestion Run**:
 One execution that reads **Records** from one or more **Sources** and brings the indexes in line with them. Unchanged Records are skipped, changed Records are replaced whole, and Records gone from their Source are removed, unless the run fetched that Source **Narrowed**.
 _Avoid_: job, sync, import
