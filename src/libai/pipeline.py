@@ -534,6 +534,8 @@ class Pipeline:
         k: int = 5,
         filters: SearchFilters | None = None,
         mode: SearchMode | None = None,
+        *,
+        rerank: bool | None = None,
     ) -> Sequence[SearchHit]:
         """The `k` Chunks that best answer `query`, best first, among those `filters` keeps.
 
@@ -543,7 +545,8 @@ class Pipeline:
         owns (its Reranker); the Retriever searches. A Retriever injected over other
         components must already have those open.
         Without a `mode`, the Retriever chooses: hybrid when a Sink searches by
-        keyword, semantic otherwise.
+        keyword, semantic otherwise. Without `rerank`, it reranks when it has a
+        Reranker; False skips it, True fails without one (see `Retriever.search`).
         """
         retriever = (
             self.retriever
@@ -551,7 +554,7 @@ class Pipeline:
             else Retriever(embedder=self.embedder, sinks=self.sinks)
         )
         async with self._opened():
-            return await retriever.search(query, k, filters, mode)
+            return await retriever.search(query, k, filters, mode, rerank=rerank)
 
     # -- sync entry points (ADR 0001) ------------------------------------------
 
@@ -591,9 +594,11 @@ class Pipeline:
         k: int = 5,
         filters: SearchFilters | None = None,
         mode: SearchMode | None = None,
+        *,
+        rerank: bool | None = None,
     ) -> Sequence[SearchHit]:
         """`search()` for callers without an event loop."""
-        return asyncio.run(self.search(query, k, filters, mode))
+        return asyncio.run(self.search(query, k, filters, mode, rerank=rerank))
 
 
 # -- helpers ---------------------------------------------------------------------

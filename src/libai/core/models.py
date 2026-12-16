@@ -219,17 +219,26 @@ def _within(day: date | None, first: date | None, last: date | None) -> bool:
     return (first is None or day >= first) and (last is None or day <= last)
 
 
-class SearchHit(Frozen):
-    chunk: Chunk
-    score: float
-
-
 class SearchMode(StrEnum):
     """How a Retriever answers a query: by meaning (vectors), by exact words, or both fused."""
 
     SEMANTIC = "semantic"
     KEYWORD = "keyword"
     HYBRID = "hybrid"  # both, merged by rank (Reciprocal Rank Fusion)
+
+
+class SearchHit(Frozen):
+    """A Chunk a search found, with its score and the searches that found it.
+
+    `score` means what the last ranking made it: a cosine similarity, a BM25
+    score, a fused RRF score, or a Reranker's. `found_by` holds the searches
+    whose candidates held the Chunk, semantic, keyword or both (never hybrid,
+    which is the two fused). A Sink leaves it empty; the Retriever fills it in.
+    """
+
+    chunk: Chunk
+    score: float
+    found_by: frozenset[SearchMode] = frozenset()
 
 
 class RecordStatus(StrEnum):

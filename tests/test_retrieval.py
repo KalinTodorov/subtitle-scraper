@@ -592,3 +592,88 @@ def test_the_pipeline_opens_its_retrievers_reranker(tmp_path: Path, must_be_open
     pipeline.search_sync("rural roads", k=1)
 
     assert (MustBeOpen.opened, MustBeOpen.closed) == (1, 1)
+
+
+# -- which searches found each hit ---------------------------------------------
+
+
+async def test_each_hit_says_which_searches_found_it() -> None:
+    embedder = FakeEmbedder(FakeEmbedderConfig())
+    sink = MemorySink(MemorySinkConfig())
+    async with embedder, sink:
+        await fill(sink, embedder, GRANT_TEXTS)
+        retriever = Retriever(embedder=embedder, sinks=[sink])
+        semantic = await retriever.search(GRANT_QUERY, k=6, mode=SearchMode.SEMANTIC)
+        keyword = await retriever.search("P174921", k=6, mode=SearchMode.KEYWORD)
+        hybrid = await retriever.search("P174921 yesterday", k=6, mode=SearchMode.HYBRID)
+
+    assert {hit.found_by for hit in semantic} == {frozenset({SearchMode.SEMANTIC})}
+    assert {hit.found_by for hit in keyword} == {frozenset({SearchMode.KEYWORD})}
+    found_by = {hit.chunk.key.source_id: hit.found_by for hit in hybrid}
+    assert found_by["grant"] == {SearchMode.SEMANTIC, SearchMode.KEYWORD}, (
+        "the only Chunk holding the code is found both ways"
+    )
+    assert found_by["review-1"] == {SearchMode.SEMANTIC}, (
+        "a Chunk without the query's words is found by meaning alone"
+    )
+
+
+async def test_reranked_hits_still_say_which_searches_found_them() -> None:
+    embedder = FakeEmbedder(FakeEmbedderConfig())
+    sink = MemorySink(MemorySinkConfig())
+    async with embedder, sink:
+        await fill(sink, embedder, GRANT_TEXTS)
+        retriever = Retriever(embedder=embedder, sinks=[sink], reranker=Favouring("p174921"))
+        hits = await retriever.search("P174921 yesterday", k=6, mode=SearchMode.HYBRID)
+
+    assert hits[0].chunk.key.source_id == "grant" and hits[0].score == 1.0
+    assert hits[0].found_by == {SearchMode.SEMANTIC, SearchMode.KEYWORD}
+    assert {hit.found_by for hit in hits[1:]} == {frozenset({SearchMode.SEMANTIC})}
+
+
+# -- choosing whether to rerank ----------------------------------------------
+
+
+async def test_a_search_can_skip_the_configured_reranker() -> None:
+    embedder = FakeEmbedder(FakeEmbedderConfig())
+    sink = MemorySink(MemorySinkConfig())
+    reranker = Favouring("roads")
+    async with embedder, sink:
+        await fill(sink, embedder, RICE_TEXTS)
+        retriever = Retriever(embedder=embedder, sinks=[sink], reranker=reranker)
+        plain = await retriever.search("rice", k=1, rerank=False)
+        reranked = await retriever.search("rice", k=1, rerank=True)
+
+    assert [hit.chunk.key.source_id for hit in plain] == ["harvest"]
+    assert [hit.chunk.key.source_id for hit in reranked] == ["roads"]
+    assert reranker.given == [len(RICE_TEXTS)], "only the search asking for it reranked"
+
+
+async def test_asking_to_rerank_without_a_reranker_says_it_cannot() -> None:
+    embedder = FakeEmbedder(FakeEmbedderConfig())
+    sink = MemorySink(MemorySinkConfig())
+    async with embedder, sink:
+        retriever = Retriever(embedder=embedder, sinks=[sink])
+        with pytest.raises(SearchUnavailableError, match="no Reranker"):
+            await retriever.search("rice", rerank=True)
+
+
+async def test_pipeline_search_passes_the_rerank_choice_to_its_retriever() -> None:
+    embedder = FakeEmbedder(FakeEmbedderConfig())
+    sink = MemorySink(MemorySinkConfig())
+    pipeline = Pipeline(
+        connectors=[Catalog()],
+        extractor=TextExtractor(TextExtractorConfig()),
+        chunker=FixedSizeChunker(FixedSizeChunkerConfig(size=200, overlap=0)),
+        embedder=embedder,
+        sinks=[sink],
+        state=MemoryStateStore(MemoryStateStoreConfig()),
+        retriever=Retriever(embedder=embedder, sinks=[sink], reranker=Favouring("roads")),
+    )
+    async with pipeline:
+        await fill(sink, embedder, RICE_TEXTS)
+        plain = await pipeline.search("rice", k=1, rerank=False)
+        reranked = await pipeline.search("rice", k=1)
+
+    assert [hit.chunk.key.source_id for hit in plain] == ["harvest"]
+    assert [hit.chunk.key.source_id for hit in reranked] == ["roads"], "reranking by default"

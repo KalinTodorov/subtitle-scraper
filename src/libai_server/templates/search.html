@@ -12,9 +12,17 @@
     <label>Country <input name="country" value="{{ country }}" placeholder="Kenya"></label>
     <label>Language <input name="language" value="{{ language }}" placeholder="English"></label>
     <label>Document type <input name="document_type" value="{{ document_type }}" placeholder="Report"></label>
+    <label>Mode
+      <select name="mode">
+        {% for option in modes %}
+        <option value="{{ option.value }}"{% if option == choice %} selected{% endif %}>{{ option.value }}</option>
+        {% endfor %}
+      </select>
+    </label>
     <label>Results <input type="number" name="k" value="{{ k }}" min="1"></label>
   </p>
-  <p class="hint">A filter allows several values separated by commas; blank allows everything.</p>
+  <p class="hint">A filter allows several values separated by commas; blank allows everything.
+  Rerank is hybrid search with the Reranker re-scoring its candidates.</p>
 </form>
 {% if error %}
 <p class="failures">{{ error }}</p>
@@ -22,13 +30,15 @@
 {% if not hits %}
 <p>No results{% if country or language or document_type %} for these filters{% endif %}.</p>
 {% else %}
-<p>{{ hits | length }} result{{ "s" if hits | length != 1 }} for <strong>{{ q }}</strong>:</p>
+<p>{{ hits | length }} result{{ "s" if hits | length != 1 }} for <strong>{{ q }}</strong>
+  by {{ choice.value }} search. Scores are the {{ choice.score_meaning }}:</p>
 <ol class="hits">
   {% for hit in hits %}
   <li class="hit">
     <span class="score">{{ "%.3f" | format(hit.score) }}</span>
     <a href="{{ record_url(hit.chunk.key) }}"><span class="key">{{ hit.chunk.key }}</span></a>
     <span class="position">{{ hit.chunk.position }}</span>
+    <span class="found-by">{{ found_by(hit, choice) }}</span>
     {% set fields = hit.chunk.filters %}
     {% if fields.country or fields.language or fields.document_type or fields.date %}
     <span class="filters">{{ [fields.country, fields.language, fields.document_type, fields.date] | select | join(" · ") }}</span>

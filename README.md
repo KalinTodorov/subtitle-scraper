@@ -194,7 +194,8 @@ cross-encoder reads the query and one Chunk together, so it can tell the Chunk t
 the question from one that only repeats its words, but it runs once per pair at search time.
 So it re-scores only the candidates retrieval found: with a `reranker` in the `retrieval:`
 section, every search (in any mode) gathers `rerank_candidates` Chunks, at least `k`, and
-returns the reranker's best `k`, scored by it.
+returns the reranker's best `k`, scored by it. `search(..., rerank=False)` skips it for one
+search.
 
 ```yaml
 retrieval:
@@ -248,7 +249,8 @@ Content is loaded and extracted again from its Source, so a World Bank Document'
 downloads its PDF (ADR 0013). The Search page answers a query from the vector index: ranked
 Chunks with their score, Position, filter fields and text, narrowed by country, language
 and document type (comma-separated values allow several); each result links to its Record
-in the inspector. A Pipeline that cannot search says so on the page. With a `neo4j` Sink, a
+in the inspector. Its mode switch runs the same query semantically, by keyword, hybrid, or
+hybrid reranked, so you can compare them, and each result says which searches found it. A Pipeline that cannot search says so on the page. With a `neo4j` Sink, a
 Record's page links to its neighbourhood in the graph: a Document's Countries, Projects and
 Report, the Indicators it mentions and the other Documents of its Report, drawn with
 cytoscape.js; click a Record there to inspect it. The Answer page asks

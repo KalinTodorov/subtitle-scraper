@@ -73,16 +73,32 @@ def reciprocal_rank_fusion(rankings: Sequence[Sequence[SearchHit]], rrf_k: int) 
     A Chunk found by several lists appears once (the same Record and ordinal is
     the same Chunk). A larger `rrf_k` flattens the curve, so agreement between
     lists counts for more than one list's top rank. Ties keep first-seen order.
+    A fused hit was found by every search that found it in any list.
     """
     scores: dict[tuple[RecordKey, int], float] = {}
     chunks: dict[tuple[RecordKey, int], Chunk] = {}
+    found_by: dict[tuple[RecordKey, int], frozenset[SearchMode]] = {}
     for ranking in rankings:
         for rank, hit in enumerate(ranking, start=1):
-            identity = (hit.chunk.key, hit.chunk.ordinal)
+            identity = _identity(hit)
             chunks.setdefault(identity, hit.chunk)
             scores[identity] = scores.get(identity, 0.0) + 1.0 / (rrf_k + rank)
+            found_by[identity] = found_by.get(identity, frozenset()) | hit.found_by
     ordered = sorted(scores, key=lambda identity: scores[identity], reverse=True)
-    return [SearchHit(chunk=chunks[identity], score=scores[identity]) for identity in ordered]
+    return [
+        SearchHit(chunk=chunks[identity], score=scores[identity], found_by=found_by[identity])
+        for identity in ordered
+    ]
+
+
+def _identity(hit: SearchHit) -> tuple[RecordKey, int]:
+    """What makes two hits the same Chunk: its Record and its ordinal."""
+    return (hit.chunk.key, hit.chunk.ordinal)
+
+
+def _found_by(hits: Sequence[SearchHit], mode: SearchMode) -> list[SearchHit]:
+    """`hits`, each marked as found by `mode`."""
+    return [hit.model_copy(update={"found_by": frozenset({mode})}) for hit in hits]
 
 
 class Retriever:
@@ -159,6 +175,8 @@ class Retriever:
         k: int = 5,
         filters: SearchFilters | None = None,
         mode: SearchMode | None = None,
+        *,
+        rerank: bool | None = None,
     ) -> Sequence[SearchHit]:
         """The `k` Chunks that best answer `query`, best first, among those `filters` keeps.
 
@@ -169,23 +187,34 @@ class Retriever:
 
         With a Reranker, the mode gathers `rerank_candidates` Chunks (at least
         `k`) and the Reranker returns its best `k` of them, scored by it.
+        `rerank` chooses per search: False returns the mode's hits as found,
+        True insists on reranking (SearchUnavailableError without a Reranker),
+        None reranks when there is a Reranker. Each hit says which searches found
+        it (`found_by`), reranked or not.
         The components must be open: enter the Retriever, or open them
         yourself, as the Pipeline does before it delegates here.
         """
         mode = self.default_mode if mode is None else SearchMode(mode)
-        if self.reranker is None:
+        if rerank and self.reranker is None:
+            raise SearchUnavailableError(
+                "This Retriever cannot rerank: no Reranker is configured under retrieval"
+            )
+        if self.reranker is None or rerank is False:
             return await self._candidates(query, k, filters, mode)
         candidates = await self._candidates(
             query, max(k, self.config.rerank_candidates), filters, mode
         )
-        return await self.reranker.rerank(query, candidates, k)
+        found_by = {_identity(hit): hit.found_by for hit in candidates}
+        reranked = await self.reranker.rerank(query, candidates, k)
+        # A Reranker keeps each Chunk but need not keep what found it.
+        return [hit.model_copy(update={"found_by": found_by[_identity(hit)]}) for hit in reranked]
 
     async def _candidates(
         self, query: str, k: int, filters: SearchFilters | None, mode: SearchMode
     ) -> Sequence[SearchHit]:
         """The `k` best Chunks by `mode` alone, before any reranking."""
         if mode is SearchMode.KEYWORD:
-            return await self._keyword_index().search_text(query, k, filters)
+            return await self._keyword(self._keyword_index(), query, k, filters)
         if mode is SearchMode.HYBRID:
             return await self._hybrid(query, k, filters)
         return await self._semantic(query, k, filters)
@@ -195,7 +224,14 @@ class Retriever:
     ) -> Sequence[SearchHit]:
         index = self._index()
         vector = await self.embedder.embed_query(query)
-        return await index.search(vector, k, filters, embedder=self.embedder.identity)
+        hits = await index.search(vector, k, filters, embedder=self.embedder.identity)
+        return _found_by(hits, SearchMode.SEMANTIC)
+
+    @staticmethod
+    async def _keyword(
+        index: KeywordSearchable, query: str, k: int, filters: SearchFilters | None
+    ) -> Sequence[SearchHit]:
+        return _found_by(await index.search_text(query, k, filters), SearchMode.KEYWORD)
 
     async def _hybrid(
         self, query: str, k: int, filters: SearchFilters | None
@@ -203,7 +239,7 @@ class Retriever:
         keyword_index = self._keyword_index()  # fail before embedding if there is none
         semantic, keyword = await asyncio.gather(
             self._semantic(query, max(k, self.config.semantic_candidates), filters),
-            keyword_index.search_text(query, max(k, self.config.keyword_candidates), filters),
+            self._keyword(keyword_index, query, max(k, self.config.keyword_candidates), filters),
         )
         return reciprocal_rank_fusion([semantic, keyword], self.config.rrf_k)[:k]
 
@@ -232,12 +268,19 @@ class Retriever:
         k: int = 5,
         filters: SearchFilters | None = None,
         mode: SearchMode | None = None,
+        *,
+        rerank: bool | None = None,
     ) -> Sequence[SearchHit]:
         """`search()` for callers without an event loop, opening the components for the call."""
-        return asyncio.run(self._search_opened(query, k, filters, mode))
+        return asyncio.run(self._search_opened(query, k, filters, mode, rerank))
 
     async def _search_opened(
-        self, query: str, k: int, filters: SearchFilters | None, mode: SearchMode | None
+        self,
+        query: str,
+        k: int,
+        filters: SearchFilters | None,
+        mode: SearchMode | None,
+        rerank: bool | None,
     ) -> Sequence[SearchHit]:
         async with self:
-            return await self.search(query, k, filters, mode)
+            return await self.search(query, k, filters, mode, rerank=rerank)

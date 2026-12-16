@@ -65,7 +65,7 @@ A destination that holds indexed **Chunks** or the relationships between Records
 _Avoid_: index (one kind of Sink), store, target
 
 **Retriever**:
-The part that turns a query into ranked **Chunks**: in semantic mode with the configured Embedder and the first Searchable **Sink**, in keyword mode with the first KeywordSearchable Sink (exact words, BM25, no Embedder); in hybrid mode with both, their candidate lists fused by rank (Reciprocal Rank Fusion). Hybrid is its default mode when a Sink searches by keyword. Given a **Reranker**, it re-scores the top candidates of whichever mode ran. It is separate from the Pipeline, which ingests; the Pipeline's search helpers delegate to it.
+The part that turns a query into ranked **Chunks**: in semantic mode with the configured Embedder and the first Searchable **Sink**, in keyword mode with the first KeywordSearchable Sink (exact words, BM25, no Embedder); in hybrid mode with both, their candidate lists fused by rank (Reciprocal Rank Fusion). Hybrid is its default mode when a Sink searches by keyword. Given a **Reranker**, it re-scores the top candidates of whichever mode ran (unless a search asks it not to). Each hit it returns says which searches found its Chunk: semantic, keyword or both. It is separate from the Pipeline, which ingests; the Pipeline's search helpers delegate to it.
 _Avoid_: search engine, query engine
 
 **Reranker**:

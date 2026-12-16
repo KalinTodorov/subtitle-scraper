@@ -36,6 +36,7 @@ from libai_server.answering import Answer, Answerer, AnswerError
 from libai_server.graph import elements, graph_url
 from libai_server.inspector import cut, record_url
 from libai_server.live import Launch, RunInProgress, Runner, RunNotStarted
+from libai_server.searching import ModeChoice, default_choice, found_by
 from libai_server.starting import RunRequestError, chosen_connectors
 from libai_server.view import STAGES, RunView
 
@@ -84,6 +85,7 @@ def create_app(
     templates.env.globals["stages"] = STAGES
     templates.env.globals["record_url"] = record_url
     templates.env.globals["graph_url"] = graph_url
+    templates.env.globals["found_by"] = found_by
 
     @app.get("/", response_class=HTMLResponse)
     async def history_view(request: Request) -> HTMLResponse:
@@ -129,19 +131,26 @@ def create_app(
         country: str = "",
         language: str = "",
         document_type: str = "",
+        mode: ModeChoice | None = None,
     ) -> HTMLResponse:
-        """The Chunks nearest a query, narrowed by country, language and document type.
+        """The Chunks that best answer a query, narrowed by country, language and document type.
 
-        Each result links to its Record in the inspector. A Pipeline that cannot
-        search (no Searchable Sink, or an index bound to another embedder) says
-        so on the page instead of failing the request.
+        `mode` chooses the retrieval mode: semantic, keyword, hybrid, or hybrid
+        reranked; without it, the Pipeline's default. Each result shows its
+        score, which searches found it, and links to its Record in the
+        inspector. A mode the Pipeline cannot search in (no Sink for it, no
+        Reranker, or an index bound to another embedder) says so on the page
+        instead of failing the request.
         """
         filters = _filters(country, language, document_type)
+        choice = default_choice(pipeline) if mode is None else mode
         hits: Sequence[SearchHit] = []
         error: str | None = None
         if q.strip():
             try:
-                hits = await pipeline.search(q, k=k, filters=filters)
+                hits = await pipeline.search(
+                    q, k=k, filters=filters, mode=choice.mode, rerank=choice.rerank
+                )
             except (SearchUnavailableError, EmbedderMismatchError) as exc:
                 error = str(exc)
         return templates.TemplateResponse(
@@ -153,6 +162,8 @@ def create_app(
                 "country": country,
                 "language": language,
                 "document_type": document_type,
+                "modes": list(ModeChoice),
+                "choice": choice,
                 "hits": hits,
                 "error": error,
             },

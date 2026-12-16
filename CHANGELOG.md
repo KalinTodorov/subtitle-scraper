@@ -89,6 +89,13 @@ the same version with `uv version X.Y.Z`, commit, then tag `vX.Y.Z` and push the
   `Evaluation.median_seconds` and `mean_seconds`; `evaluate(..., clock=)` takes the clock.
   `LabelledQuestion.kind` (optional) and `Evaluation.of_kind(kind)` score one kind of
   question apart. `benchmarks/retrieval.py` compares retrieval modes as well as chunkers.
+- Each `SearchHit` says which searches found it (`found_by`: semantic, keyword or both),
+  through fusion and reranking. A Sink leaves it empty and the Retriever fills it in.
+  `search(..., rerank=False)` skips the configured Reranker for one search, and
+  `rerank=True` raises `SearchUnavailableError` without one.
+- The search playground's mode switch: semantic, keyword, hybrid, or hybrid reranked.
+  Each hit shows its score, what that score means in the chosen mode, and which searches
+  found it. The filters apply in every mode.
 
 ### Changed
 

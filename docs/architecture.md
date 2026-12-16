@@ -134,7 +134,16 @@ cross-encoder, which runs a model once per (query, Chunk) pair — so it is too 
 whole index and is given only the top `N = max(k, rerank_candidates)` hits of whichever mode
 ran. It returns at most `k` of them, best first, each with its own score; it never adds a Chunk
 (`RerankerContract` checks exactly that). Because the Reranker comes after the mode, it works
-with semantic, keyword and hybrid alike, and the modes know nothing about it. Two
+with semantic, keyword and hybrid alike, and the modes know nothing about it. `search(...,
+rerank=False)` skips it for one search, which is how the search playground compares hybrid
+with and without it.
+
+**Which searches found a hit (ticket 35).** A `SearchHit` carries `found_by`, the set of
+searches whose candidates held its Chunk: `{semantic}`, `{keyword}` or both, never hybrid
+(that is the two fused). Sinks leave it empty, since a Sink does not know which mode asked;
+the Retriever marks each list it gets back, fusion merges the sets of a Chunk found twice, and
+after reranking the Retriever puts each Chunk's set back, since a Reranker returns new hits
+and owes nothing beyond the Chunk and its score. Two
 implementations: `FakeReranker` (`rerankers/fake.py`, the share of the query's words a Chunk
 holds) for tests, and `CrossEncoderReranker` (`rerankers/cross_encoder.py`, sentence-transformers'
 `CrossEncoder`, default `cross-encoder/mmarco-mMiniLMv2-L12-H384-v1`, multilingual).
