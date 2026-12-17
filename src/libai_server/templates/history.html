@@ -43,6 +43,7 @@
           <input type="checkbox" name="source" value="{{ source.name }}" id="pick-{{ loop.index }}" checked>
           <label class="name" for="pick-{{ loop.index }}">{{ source.name }}</label>
           {% if source.type %}<span class="tag">{{ source.type }}</span>{% endif %}
+          {% if editable %}<a class="small" href="/sources/{{ source.name | urlencode }}/edit" title="Change this Source's settings in libai.yaml">Edit</a>{% endif %}
           <button class="small" name="only" value="{{ source.name }}"{% if live_ids %} disabled{% endif %}
                   title="Run this Source alone, with the settings below">▶ Run</button>
         </div>
@@ -69,6 +70,7 @@
         {% endif %}
       </div>
       {% endfor %}
+      {% if editable %}<a class="add-source" href="/sources/new">+ Add a Source</a>{% endif %}
     </div>
   </div>
   <div class="card-foot">

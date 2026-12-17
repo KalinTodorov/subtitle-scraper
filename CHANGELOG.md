@@ -113,9 +113,24 @@ the same version with `uv version X.Y.Z`, commit, then tag `vX.Y.Z` and push the
   `Retriever.can_expand` says whether a Sink can.
 - `SearchFilters.records`: only the Chunks of these Records. The memory and pgvector Sinks
   honour it, and `SinkContract` checks it.
+- A `web` connector (the `web` extra): the pages of any website, crawled breadth first
+  from `urls` up to `max_depth` links away, within the start page's site unless
+  `same_site: false`, narrowed by `include` and `exclude` patterns and capped at
+  `max_records` (default 100). It keeps to robots.txt, paces its requests like the World
+  Bank connectors, and takes HTML pages, PDFs and text files (`mime_types`).
+- An `html` extractor: a page's text, a paragraph per block, without scripts, styles,
+  navigation or footers (`skip`), decoded by the charset the page came with.
+- `Pipeline.replace_connectors()`: Sources added, changed or removed while the Pipeline is
+  open; refused while an Ingestion Run is going on. `connector_types()` and `resolve_env()`
+  are exported from `libai`.
+- A Sources page in `libai_server` (`/sources`, ADR 0015): add a Source of any type, change
+  its settings or remove it, in a form with one input per setting. Each change goes to the
+  running Pipeline and is written back to `libai.yaml`, comments and `${VAR}`s kept. The
+  Runs page links each Source card to its form and has an "Add a Source" card.
 
 ### Changed
 
+- The `server` extra also installs ruamel.yaml, to write `libai.yaml` with its comments.
 - A search without a mode (`search(query)`, `libai search QUERY`, the server's search and
   answer pages) is hybrid when a Sink searches by keyword (the memory and pgvector Sinks
   do), and semantic otherwise (`Retriever.default_mode`). Hybrid hits carry RRF scores

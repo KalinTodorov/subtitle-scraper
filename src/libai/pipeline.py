@@ -96,17 +96,11 @@ class Pipeline:
         concurrency: int = 1,
         retriever: Retriever | None = None,
     ) -> None:
-        if not connectors:
-            raise ValueError("A Pipeline needs at least one Connector")
         if not sinks:
             raise ValueError("A Pipeline needs at least one Sink")
-        names = [connector.source for connector in connectors]
-        if len(set(names)) != len(names):
-            # Each Connector's removal pass would delete the other's Records.
-            raise ValueError(f"Two Connectors share a Source name: {names}")
         if concurrency < 1:
             raise ValueError(f"concurrency must be at least 1, not {concurrency}")
-        self.connectors = tuple(connectors)
+        self.connectors = _checked_connectors(connectors)
         self.extractor = extractor
         self.chunker = chunker
         self.embedder = embedder
@@ -118,6 +112,11 @@ class Pipeline:
         #: Pipeline's own Embedder and Sinks, built when search is called.
         self.retriever = retriever
         self._stack: AsyncExitStack | None = None
+        #: The Connectors open while the Pipeline is, each with what closes it. Kept
+        #: apart from `_stack` so that `replace_connectors` can close some of them.
+        self._open_connectors: list[tuple[Connector, AsyncExitStack]] = []
+        #: Ingestion Runs going on now: Connectors are not replaced under one.
+        self._runs = 0
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -126,7 +125,6 @@ class Pipeline:
         # Sinks, so the Pipeline opens it too: search must find it open.
         retriever = [] if self.retriever is None else self.retriever.owned_components()
         return [
-            *self.connectors,
             self.extractor,
             self.chunker,
             self.embedder,
@@ -138,7 +136,13 @@ class Pipeline:
     async def __aenter__(self) -> Self:
         if self._stack is not None:
             raise RuntimeError("Pipeline is already open")
-        self._stack = await open_components(self._components())
+        self._open_connectors = await _open_each(self.connectors)
+        try:
+            self._stack = await open_components(self._components())
+        except BaseException:
+            await _close_each(self._open_connectors)
+            self._open_connectors = []
+            raise
         return self
 
     async def __aexit__(
@@ -148,8 +152,12 @@ class Pipeline:
         tb: TracebackType | None,
     ) -> None:
         stack, self._stack = self._stack, None
-        if stack is not None:
-            await stack.aclose()
+        connectors, self._open_connectors = self._open_connectors, []
+        try:
+            if stack is not None:
+                await stack.aclose()
+        finally:
+            await _close_each(connectors)
 
     @asynccontextmanager
     async def _opened(self) -> AsyncIterator[None]:
@@ -159,6 +167,33 @@ class Pipeline:
             return
         async with self:
             yield
+
+    async def replace_connectors(self, connectors: Sequence[Connector]) -> None:
+        """Fetch from `connectors` from now on: Sources added, changed or removed.
+
+        A Connector that is already one of the Pipeline's stays as it is. If
+        the Pipeline is open, the new Connectors are opened first, and only
+        then are those it no longer has closed; if one fails to open, nothing
+        changes. A Source dropped keeps its Records in the Sinks and the
+        StateStore, but no run fetches or removes them any more, and
+        `record_keys()` no longer lists them.
+
+        Raises ValueError for no Connectors or two sharing a Source name, as the
+        constructor does, and RuntimeError while an Ingestion Run is going on.
+        """
+        checked = _checked_connectors(connectors)
+        if self._runs:
+            raise RuntimeError("Connectors cannot be replaced while an Ingestion Run is going on")
+        if self._stack is None:
+            self.connectors = checked
+            return
+        kept = [(c, stack) for c, stack in self._open_connectors if any(c is n for n in checked)]
+        added = [c for c in checked if not any(c is k for k, _ in kept)]
+        opened = await _open_each(added)
+        dropped = [entry for entry in self._open_connectors if entry not in kept]
+        self.connectors = checked
+        self._open_connectors = [*kept, *opened]
+        await _close_each(dropped)
 
     # -- ingestion ---------------------------------------------------------
 
@@ -203,7 +238,7 @@ class Pipeline:
         """
         chosen = self.connectors if connectors is None else self._chosen(connectors)
         narrowed = [c for c in chosen if not any(c is own for own in self.connectors)]
-        async with self._opened(), await open_components(narrowed):
+        async with self._opened(), self._running(), await open_components(narrowed):
             return await self._run(
                 observers,
                 fail_fast,
@@ -211,6 +246,15 @@ class Pipeline:
                 sources=None if connectors is None else tuple(c.source for c in chosen),
                 narrowed=tuple(c.source for c in narrowed),
             )
+
+    @asynccontextmanager
+    async def _running(self) -> AsyncIterator[None]:
+        """Count an Ingestion Run as going on while inside."""
+        self._runs += 1
+        try:
+            yield
+        finally:
+            self._runs -= 1
 
     def _chosen(self, connectors: Sequence[Connector]) -> tuple[Connector, ...]:
         """`connectors`, once each has been checked to name a Source of this Pipeline."""
@@ -252,7 +296,8 @@ class Pipeline:
             unknown = {key.source for key in failed} - {c.source for c in self.connectors}
             if unknown:
                 raise ValueError(f"No Connector for the Source(s) {sorted(unknown)}")
-            return await self._run(observers, fail_fast, only=failed, retry_of=run_id)
+            async with self._running():
+                return await self._run(observers, fail_fast, only=failed, retry_of=run_id)
 
     async def _run(
         self,
@@ -714,6 +759,37 @@ class _EventLog:
 
 class _CannotDerive(Exception):
     """Why an inspected Record's Content could not be worked out again."""
+
+
+def _checked_connectors(connectors: Sequence[Connector]) -> tuple[Connector, ...]:
+    if not connectors:
+        raise ValueError("A Pipeline needs at least one Connector")
+    names = [connector.source for connector in connectors]
+    if len(set(names)) != len(names):
+        # Each Connector's removal pass would delete the other's Records.
+        raise ValueError(f"Two Connectors share a Source name: {names}")
+    return tuple(connectors)
+
+
+async def _open_each(
+    connectors: Sequence[Connector],
+) -> list[tuple[Connector, AsyncExitStack]]:
+    """Open each Connector on its own, so each can be closed alone; all or none."""
+    opened: list[tuple[Connector, AsyncExitStack]] = []
+    try:
+        for connector in connectors:
+            opened.append((connector, await open_components([connector])))
+    except BaseException:
+        await _close_each(opened)
+        raise
+    return opened
+
+
+async def _close_each(opened: Sequence[tuple[Connector, AsyncExitStack]]) -> None:
+    """Close Connectors in the reverse of the order they were opened in."""
+    async with AsyncExitStack() as stack:
+        for _, closer in opened:
+            stack.push_async_callback(closer.aclose)
 
 
 async def _holding(sink: Sink, key: RecordKey) -> SinkHolding:

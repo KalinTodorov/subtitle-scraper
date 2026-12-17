@@ -10,7 +10,9 @@ from libai.config import (
     build_connector,
     build_pipeline,
     connector_config_model,
+    connector_types,
     load_config,
+    resolve_env,
 )
 from libai.core import (
     Choosable,
@@ -94,5 +96,7 @@ __all__ = [
     "build_connector",
     "build_pipeline",
     "connector_config_model",
+    "connector_types",
     "load_config",
+    "resolve_env",
 ]

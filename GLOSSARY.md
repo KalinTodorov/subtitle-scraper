@@ -5,7 +5,7 @@ A reusable library that turns development-data sources (World Bank reports, indi
 ## Sources and records
 
 **Source**:
-A place information is fetched from, such as the Documents & Reports API, the WDI API, a database or a folder of files.
+A place information is fetched from, such as the Documents & Reports API, the WDI API, a website, a database or a folder of files. Each is one section of `sources:` in `libai.yaml`, which the web UI's Sources page can add, change and remove.
 _Avoid_: Connector (that's the code that reads a Source), datasource, provider
 
 **Record**:

@@ -32,6 +32,7 @@ from libai.connectors.documents_reports import (
 )
 from libai.connectors.files import FileConnector, FileConnectorConfig
 from libai.connectors.wdi import WdiIndicatorConnector, WdiIndicatorConnectorConfig
+from libai.connectors.web import WebConnector, WebConnectorConfig
 from libai.core import (
     Chunker,
     ComponentConfig,
@@ -57,6 +58,7 @@ from libai.embedders.sentence_transformers import (
     SentenceTransformerEmbedderConfig,
 )
 from libai.extractors.fallback import FallbackExtractor
+from libai.extractors.html import HtmlExtractor, HtmlExtractorConfig
 from libai.extractors.pdf import PdfExtractor, PdfExtractorConfig
 from libai.extractors.pymupdf import PyMuPdfExtractor, PyMuPdfExtractorConfig
 from libai.extractors.router import ExtractorRouter
@@ -103,6 +105,10 @@ class Registry[T]:
     def unregister(self, name: str) -> None:
         """Forget a type, as a test that registered one for itself does afterwards."""
         self._entries.pop(name, None)
+
+    def names(self) -> list[str]:
+        """The type names registered, sorted."""
+        return sorted(self._entries)
 
     def config_model(self, name: str) -> type[ComponentConfig] | None:
         """The config model of type `name`, or None for a type not registered."""
@@ -231,7 +237,9 @@ def _token_chunker[C: ComponentConfig](
 CONNECTORS.register("files", FileConnectorConfig, FileConnector)
 CONNECTORS.register("documents_reports", DocumentsReportsConnectorConfig, DocumentsReportsConnector)
 CONNECTORS.register("wdi", WdiIndicatorConnectorConfig, WdiIndicatorConnector)
+CONNECTORS.register("web", WebConnectorConfig, WebConnector)
 EXTRACTORS.register("text", TextExtractorConfig, TextExtractor)
+EXTRACTORS.register("html", HtmlExtractorConfig, HtmlExtractor)
 EXTRACTORS.register("pdf", PdfExtractorConfig, PdfExtractor)
 EXTRACTORS.register("pymupdf", PyMuPdfExtractorConfig, PyMuPdfExtractor)
 EXTRACTORS.register("router", ExtractorRouterConfig, _build_router)
@@ -379,6 +387,11 @@ def build_connector(spec: Mapping[str, Any]) -> Connector:
     chosen in the UI merged into it, say): `Pipeline.run(connectors=[...])`.
     """
     return CONNECTORS.create(spec)
+
+
+def connector_types() -> list[str]:
+    """The `type:` names a `sources:` section may have, sorted: for a UI that adds Sources."""
+    return CONNECTORS.names()
 
 
 def connector_config_model(type_name: str) -> type[ComponentConfig] | None:

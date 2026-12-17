@@ -14,6 +14,15 @@ sources:
   #   country: Kenya
   #   start_date: 2020-01-01
   #   max_records: 50
+  # Any website (needs libai[web]): its pages, crawled from the start URLs. Needs the
+  # text/html route below. Sources can also be added and changed on the web UI's Sources
+  # page, which writes them here.
+  # - type: web
+  #   name: my-site
+  #   urls: [https://example.org/reports/]
+  #   max_depth: 1            # follow links one page away (0: the start pages alone)
+  #   include: /reports/      # only links whose URL matches this regular expression
+  #   max_records: 100
   # World Development Indicators (needs libai[worldbank]): each indicator's name and
   # definition, one Record each. Add the routes below for text/x-wdi-indicator.
   # - type: wdi
@@ -22,6 +31,7 @@ extractor:
   type: router                # picks an extractor by each Record's MIME type
   routes:
     text/plain: {type: text}
+    text/html: {type: html}   # web pages: their text, without scripts, menus or footers
     application/pdf: {type: pdf}   # pypdfium2; {type: pymupdf} needs libai[pymupdf] (AGPL)
     # For documents_reports: when a PDF cannot be read, take the catalog's own text
     # file instead (needs libai[worldbank]; that text has no page Positions):

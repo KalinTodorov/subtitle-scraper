@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% from "_macros.html" import page_head %}
+{% block title %}{{ "Edit " ~ editing if editing else "Add a Source" }} · LibAI{% endblock %}
+{% macro input(field) -%}
+<label class="field{% if field.input in ('lines', 'yaml') %} wide{% endif %}">
+  <span>{{ field.label }}{% if field.required %} <span class="req">*</span>{% endif %}</span>
+  {% if field.input == "checkbox" %}
+  <input type="hidden" name="{{ field.form_name }}" value="false">
+  <span class="check"><input type="checkbox" name="{{ field.form_name }}" value="true"{% if field.checked %} checked{% endif %}>
+    {{ "on by default" if field.default == "true" else "off by default" }}</span>
+  {% elif field.input == "lines" %}
+  <textarea name="{{ field.form_name }}" rows="{{ [3, (field.value.count("\n") + 2)] | max }}"
+            placeholder="{{ 'one per line' ~ ('; default:\n' ~ field.default if field.default else '') }}"
+            {%- if field.required %} required{% endif %}>{{ field.value }}</textarea>
+  {% elif field.input == "yaml" %}
+  <textarea name="{{ field.form_name }}" rows="3" placeholder="YAML{{ '; ' ~ field.placeholder if field.default }}">{{ field.value }}</textarea>
+  {% else %}
+  <input type="{{ field.input }}" name="{{ field.form_name }}" value="{{ field.value }}"
+         placeholder="{{ field.placeholder }}"
+         {%- if field.input == "number" %} step="any"{% endif %}
+         {%- if field.required %} required{% endif %}
+         {%- if editing and field.setting == "name" %} readonly title="A Source cannot be renamed: its Records carry its name"{% endif %}>
+  {% endif %}
+</label>
+{%- endmacro %}
+{% block content %}
+{% if editing %}
+{% call page_head("Edit " ~ editing, "Blank fields take the default. Saved to libai.yaml, comments kept; the next run uses it.") %}{% endcall %}
+{% else %}
+{% call page_head("Add a Source", "Saved to libai.yaml; the next run fetches from it.") %}{% endcall %}
+<form method="get" action="/sources/new" class="card" style="margin-bottom:1rem">
+  <div class="card-body" style="display:flex;gap:.8rem;align-items:end">
+    <label class="field">Type
+      <select name="type" onchange="this.form.submit()">
+        {% for name in types %}<option{% if name == type %} selected{% endif %}>{{ name }}</option>{% endfor %}
+      </select>
+    </label>
+    <noscript><button>Choose</button></noscript>
+  </div>
+</form>
+{% endif %}
+{% if error %}<p class="problem">{{ error }}</p>{% endif %}
+
+{% set primary = fields | selectattr("primary") | list %}
+{% set more = fields | rejectattr("primary") | list %}
+<form method="post" class="card">
+  <input type="hidden" name="type" value="{{ type }}">
+  <div class="card-head"><h2>{{ editing or "New Source" }}</h2><span class="tag">{{ type }}</span></div>
+  <div class="card-body">
+    <div class="form-fields">
+      {% for field in primary %}{{ input(field) }}{% endfor %}
+    </div>
+    {% if more %}
+    <details style="margin-top:1.2rem">
+      <summary>More options: pacing and retries</summary>
+      <div class="form-fields" style="margin-top:.8rem">
+        {% for field in more %}{{ input(field) }}{% endfor %}
+      </div>
+    </details>
+    {% endif %}
+    <p class="hint">A secret stays out of libai.yaml: write <code>${VAR}</code> and set VAR in the environment or in <code>.env</code>.</p>
+  </div>
+  <div class="card-foot">
+    <a href="/sources">Cancel</a>
+    <button class="primary">{{ "Save changes" if editing else "Add the Source" }}</button>
+  </div>
+</form>
+{% endblock %}

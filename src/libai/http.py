@@ -1,8 +1,9 @@
 """A polite HTTP client: requests paced apart, rate limits and transient failures retried.
 
-Shared by the components that talk to the World Bank's servers (the Documents &
+Shared by the components that talk to web servers: the World Bank's (the Documents &
 Reports and WDI connectors, the txturl extractor), some of which sit behind a
-firewall that blocks clients asking too fast. Needs httpx: `pip install libai[worldbank]`.
+firewall that blocks clients asking too fast, and any website's (the web connector).
+Needs httpx: `pip install libai[worldbank]` or `libai[web]`.
 """
 
 from __future__ import annotations
@@ -66,6 +67,7 @@ class PacedHttpClient:
         transport: httpx.AsyncBaseTransport | None = None,
         sleep: Sleep = asyncio.sleep,
         clock: Clock = time.monotonic,
+        headers: dict[str, str] | None = None,
     ) -> None:
         if _missing is not None:
             raise _missing
@@ -74,13 +76,17 @@ class PacedHttpClient:
         self._transport = transport
         self._sleep = sleep
         self._clock = clock
+        self._headers = headers
         self._client_or_none: httpx.AsyncClient | None = None
         self._pace = asyncio.Lock()
         self._last_request: float | None = None
 
     async def open(self) -> None:
         self._client_or_none = httpx.AsyncClient(
-            transport=self._transport, follow_redirects=True, timeout=self.config.timeout
+            transport=self._transport,
+            follow_redirects=True,
+            timeout=self.config.timeout,
+            headers=self._headers,
         )
 
     async def close(self) -> None:

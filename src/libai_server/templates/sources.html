@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% from "_macros.html" import page_head %}
+{% block title %}Sources · LibAI{% endblock %}
+{% block content %}
+{% call page_head("Sources", "Where Records come from: the sources: sections of libai.yaml. Changes are saved there and apply to the next run.") %}
+  {% if editable %}<a class="btn" href="/sources/new">+ Add a Source</a>{% endif %}
+{% endcall %}
+{% if error %}<p class="problem">{{ error }}</p>{% endif %}
+{% if notice %}<p class="saved">{{ notice }}</p>{% endif %}
+{% if not editable and not error %}
+<p class="hint">These Sources can be seen but not changed here: the server was started
+  without a config file to write to (<code>libai-server -c libai.yaml</code>).</p>
+{% endif %}
+
+<div class="sources">
+  {% for source in sources %}
+  <div class="source">
+    <div class="source-head">
+      <span class="name">{{ source.name }}</span>
+      {% if source.type %}<span class="tag">{{ source.type }}</span>{% endif %}
+      {% if editable %}
+      <a class="btn small" href="/sources/{{ source.name | urlencode }}/edit">Edit</a>
+      <form method="post" action="/sources/{{ source.name | urlencode }}/remove" class="inline"
+            onsubmit="return confirm('Remove this Source from libai.yaml? Its Records stay in the index.')">
+        <button class="small"{% if sources | length == 1 %} disabled title="A Pipeline needs one Source"{% endif %}>Remove</button>
+      </form>
+      {% endif %}
+    </div>
+    {% if source.settings %}
+    <dl class="settings">
+      {% for key, value in source.settings.items() %}
+      <dt>{{ key }}</dt><dd>{% if value is iterable and value is not string %}{{ value | join("\n") }}{% else %}{{ value }}{% endif %}</dd>
+      {% endfor %}
+    </dl>
+    {% endif %}
+  </div>
+  {% endfor %}
+</div>
+<p class="hint">A Source removed keeps its Records in the index: no run fetches or removes them any more.
+  A <code>web</code> Source needs a <code>text/html: {type: html}</code> route in the extractor router.</p>
+{% endblock %}

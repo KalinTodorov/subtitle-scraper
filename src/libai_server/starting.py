@@ -79,6 +79,11 @@ class ChoiceCache:
         self._kept[source] = found
         return found
 
+    def forget(self, source: str) -> None:
+        """Ask Source `source` again next time: its settings changed, or it is gone."""
+        self._kept.pop(source, None)
+        self._failed_at.pop(source, None)
+
 
 class RunRequestError(ValueError):
     """The form asks for a run that cannot start: no Source chosen, or a setting refused."""

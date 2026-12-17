@@ -29,11 +29,14 @@ openai = ["httpx>=0.27"]
 # Indicators APIs, with typed DocumentSchema and TimeseriesSchema metadata from
 # metadataschemas (which pulls in pandas).
 worldbank = ["httpx>=0.27", "metadataschemas>=0.2"]
+# The `web` connector: pages of any website, crawled from start URLs, over httpx.
+web = ["httpx>=0.27"]
 # The `neo4j` sink: the graph of Records, Countries, Projects, Topics and Reports.
 neo4j = ["neo4j>=5.20"]
 # The `libai_server` package: the web UI (FastAPI, HTMX pages, SSE), outside the library (ADR 0005).
 # Answers come from OpenRouter, over httpx.
-server = ["fastapi>=0.135", "httpx>=0.27", "jinja2>=3.1", "uvicorn>=0.30"]
+# Sources added or changed in the UI are written back to libai.yaml, comments kept (ruamel.yaml).
+server = ["fastapi>=0.135", "httpx>=0.27", "jinja2>=3.1", "ruamel-yaml>=0.18", "uvicorn>=0.30"]
 
 [project.scripts]
 libai = "libai.cli:main"
@@ -53,6 +56,7 @@ dev = [
     "pymupdf>=2.2",
     "pytest>=8.3",
     "pytest-asyncio>=0.24",
+    "ruamel-yaml>=0.18",
     "ruff>=0.6",
     "sentence-transformers>=5.0",
     "testcontainers[neo4j,postgres]>=4.8",

@@ -1,7 +1,7 @@
 # LibAI
 
 A library that collects documents from development-data sources (World Bank reports,
-World Bank indicators, local files), cuts them into small searchable pieces, and lets you
+World Bank indicators, any website, local files), cuts them into small searchable pieces, and lets you
 search them or ask questions about them. Every answer points back to the exact passage it
 came from.
 
@@ -24,8 +24,9 @@ OPENROUTER_API_KEY=sk-or-...
 
 ## What it does
 
-- **Ingest**: fetch documents from the sources in `libai.yaml` and index them.
-  Documents that haven't changed are skipped on the next run, and failed ones can be
+- **Ingest**: fetch documents from the sources in `libai.yaml` and index them. Sources
+  can be added, changed and removed on the web UI's Sources page too, which saves them
+  back to `libai.yaml`. Documents that haven't changed are skipped on the next run, and failed ones can be
   retried on their own.
 - **Search**: find passages by meaning (semantic), by exact words (keyword), or both
   (hybrid), and optionally re-rank the results with a more accurate model.
@@ -45,8 +46,9 @@ Each document goes through the same stages:
 (fetch)      (get text)    (cut up)    (vectors)   (index + graph)
 ```
 
-1. **Source**: fetches documents, e.g. World Bank reports for Kenya since 2020.
-2. **Extract**: turns a PDF or text file into plain text and remembers which page each
+1. **Source**: fetches documents, e.g. World Bank reports for Kenya since 2020, or the
+   pages of a website, following its links as far as you say.
+2. **Extract**: turns a PDF, web page or text file into plain text and remembers which page each
    part came from.
 3. **Chunk**: cuts the text into small overlapping pieces.
 4. **Embed**: turns each piece into a vector (a list of numbers that captures its
@@ -78,8 +80,8 @@ question ──► search the index ──► best passages ──► AI writes 
 ```
 ┌─────────────────────────── libai (the library) ───────────────────────────┐
 │  core          the interfaces and data types every stage shares           │
-│  connectors    sources: World Bank reports, indicators, files             │
-│  extractors    PDF and text → plain text                                  │
+│  connectors    sources: World Bank reports, indicators, websites, files   │
+│  extractors    PDF, HTML and text → plain text                            │
 │  chunkers      text → pieces                                              │
 │  embedders     pieces → vectors (local model, OpenAI, or fake for tests)  │
 │  sinks         storage: memory, Postgres + pgvector, Neo4j                │
@@ -90,7 +92,7 @@ question ──► search the index ──► best passages ──► AI writes 
                                      ▲
                                      │ uses only the public API
 ┌──────────────────────── libai_server (the web UI) ────────────────────────┐
-│  run history · live progress · document inspector · search · graph · ask  │
+│  sources · run history · live progress · inspector · search · graph · ask │
 └───────────────────────────────────────────────────────────────────────────┘
 ```
 

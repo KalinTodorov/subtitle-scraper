@@ -41,7 +41,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     # An open Run view streams until its run ends; past this many seconds, shutting down
     # stops waiting for it, so the run is cancelled and kept as aborted (ADR 0007).
     uvicorn.run(
-        create_app(pipeline, answerer, config=config),
+        create_app(pipeline, answerer, config=config, config_path=args.config),
         host=args.host,
         port=args.port,
         timeout_graceful_shutdown=5,

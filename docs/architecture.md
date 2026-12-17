@@ -285,6 +285,19 @@ secrets. A run with failures has a Retry button, on the history page and in its 
 that calls `Pipeline.retry`. Either kind of run executes as a background task in the server
 process (`Runner`, one at a time), and its Run view streams it like any other.
 
+### Sources changed while the server runs (ADR 0015)
+
+The server's Sources page adds, changes and removes Sources. Its form is worked out from the
+Connector's config model, like the run form's inputs, with one input per setting
+(`libai_server/sources.py`). A change is checked by building every Connector it leaves, each
+section's `${VAR}`s resolved. It is then handed to the open Pipeline with
+`Pipeline.replace_connectors()`, which opens the new Connectors before it closes the dropped
+ones, keeps the unchanged ones open, and refuses while an Ingestion Run is going on. Only
+then is it written back to `libai.yaml` with ruamel.yaml. The file keeps its comments, and
+each section is kept as it was written, `${VAR}`s and all. A Source cannot be renamed, since
+its Records carry its name. A Source removed keeps its Records in the Sinks, and no run
+fetches or removes them any more.
+
 ### Concurrency: Records at once, embedding in batches (ticket 16)
 
 `concurrency: N` at the top of the YAML (default 1) lets a run process up to N Records at
@@ -398,7 +411,7 @@ libai/
   cli.py        `libai ingest` / `retry` / `runs` / `search`   ← uses the public API
   testing/      contract test suites, one per Protocol           ← depends on core (and pytest)
 libai_server/   web UI: run history, starting and retrying runs, a live Run view over SSE,
-                the Record inspector, the graph view, search, answers ← uses only what `libai` exports (ADR 0005)
+                Sources added and changed (written back to libai.yaml), the Record inspector, the graph view, search, answers ← uses only what `libai` exports (ADR 0005)
 benchmarks/     scripts, not packaged: chunkers and retrieval modes compared by retrieval, concurrency timed
 ```
 
